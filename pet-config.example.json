@@ -1,0 +1,54 @@
+{
+  "pmxPath": "path/to/your/model.pmx",
+  "activeOutfitId": "uniform",
+  "outfits": [
+    {
+      "id": "uniform",
+      "name": "制服",
+      "pmxPath": "path/to/your/uniform.pmx"
+    }
+  ],
+  "vmdDir": "./motions",
+  "autoBehavior": true,
+  "reminderMinutes": 60,
+  "longTermMemoryEnabled": true,
+  "lighting": {
+    "brightness": 1.0,
+    "warmth": 0.0,
+    "rim": 1.0
+  },
+  "audioCacheMaxDays": 7,
+  "audioCacheMaxMB": 200,
+  "gptSovitsDir": "path/to/GPT-SoVITS",
+  "ttsUrl": "http://127.0.0.1:9880",
+  "activeLang": "ja",
+  "speedFactor": 1.0,
+  "activeLlmId": "gemini",
+  "llmProfiles": [
+    {
+      "id": "gemini",
+      "name": "Gemini (クラウド)",
+      "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-3.5-flash-lite",
+      "apiKey": "YOUR_GEMINI_API_KEY"
+    },
+    {
+      "id": "local35b",
+      "name": "ローカル (llama.cpp)",
+      "url": "http://127.0.0.1:8088/v1",
+      "model": "your-local-model",
+      "apiKey": "llama"
+    },
+    {
+      "id": "local7b",
+      "name": "ローカル (Ollama)",
+      "url": "http://127.0.0.1:11434/v1",
+      "model": "your-ollama-model",
+      "apiKey": "ollama"
+    }
+  ],
+  "viewMode": "full",
+  "alwaysOnTop": true,
+  "windowWidth": 420,
+  "windowHeight": 620
+}

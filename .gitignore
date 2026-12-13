@@ -1,0 +1,19 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# User secrets, private local paths, chat logs, and audio cache
+pet-config.json
+local-paths.bat
+chat-history.json
+memory.json
+audio-cache/
+
+# User motion files (keep folder via .gitkeep)
+motions/*
+!motions/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
