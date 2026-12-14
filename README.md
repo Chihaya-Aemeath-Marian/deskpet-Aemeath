@@ -1,6 +1,6 @@
 # deskpet-Aemeath (v1.1)
 
-**日本語** | [English](README.en.md)
+**日本語** | [中文](README.zh.md) | [English](README.en.md) | [한국어](README.ko.md)
 
 Electron + Vite + Three.js（`MMDLoader` / `CCDIKSolver` / `MMDAnimationHelper`）で構築した、**Windows 向けローカル「エイメス」デスクトップ AI チャットシステム**です。  
 **GPT-SoVITS v2Pro** によるリアルタイムリップシンク音声合成（未接続時は文字会話のみでも動作）と、**クラウド API（Gemini / OpenAI 互換等）／ローカル LLM サーバー（Ollama / llama.cpp 等）** の両方に対応しています。

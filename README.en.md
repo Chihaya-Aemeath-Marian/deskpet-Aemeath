@@ -1,6 +1,6 @@
 # deskpet-Aemeath (v1.1)
 
-[日本語](README.md) | **English**
+[日本語](README.md) | [中文](README.zh.md) | **English** | [한국어](README.ko.md)
 
 A **local Windows "Aemeath" 3D desktop AI chat system** built with Electron + Vite + Three.js (`MMDLoader` / `CCDIKSolver` / `MMDAnimationHelper`).  
 Supports real-time lip-synced speech synthesis via **GPT-SoVITS v2Pro** (also works seamlessly in text-only mode when TTS is offline) alongside both **Cloud APIs (Google Gemini, OpenAI-compatible)** and **Local LLM Servers (Ollama, llama.cpp, etc.)**.
