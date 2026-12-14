@@ -300,10 +300,14 @@ function syncWindows(fade = false) {
   publish();
   refreshTray();
 }
+let controlVisibleBeforeGameMode = true;
 let gameModeStripTimers = [];
 function applyGameMode(enabled) {
+  if (enabled && !state.gameMode) {
+    controlVisibleBeforeGameMode = state.controlVisible;
+  }
   state.gameMode = enabled;
-  state.controlVisible = !enabled;
+  state.controlVisible = enabled ? false : controlVisibleBeforeGameMode;
   // petWindow stays focusable:false permanently so clicking it + clicking elsewhere never triggers WM_NCACTIVATE!
   controlWindow.setFocusable(!enabled);
   if (enabled) {
