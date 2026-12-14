@@ -1,10 +1,17 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('petAPI', {
+const api = {
+  getRuntime: () => ipcRenderer.invoke('runtime'),
+  onRuntime: cb => ipcRenderer.on('runtime', (_,state)=>cb(state)),
+  stage: command => ipcRenderer.send('stage-command',command),
+  onStage: cb => ipcRenderer.on('stage-command',(_,command)=>cb(command)),
+  report: event => ipcRenderer.send('stage-event',event),
+  onReport: cb => ipcRenderer.on('stage-event',(_,event)=>cb(event)),
+  redock: () => ipcRenderer.send('redock'),
+  characterMenu: () => ipcRenderer.invoke('character-menu'),
   loadConfig: () => ipcRenderer.invoke('load-config'),
   saveConfig: (partial) => ipcRenderer.invoke('save-config', partial),
   setIgnoreMouse: (ignore) => ipcRenderer.send('set-ignore-mouse', ignore),
-  setGameMode: (enabled) => ipcRenderer.invoke('set-game-mode', enabled),
   moveWindowBy: (dx, dy) => ipcRenderer.send('move-window-by', dx, dy),
   setWindowSize: (width, height) => ipcRenderer.invoke('set-window-size', width, height),
   pickPmxFile: () => ipcRenderer.invoke('pick-pmx-file'),
@@ -31,16 +38,16 @@ contextBridge.exposeInMainWorld('petAPI', {
   audioCacheStats: () => ipcRenderer.invoke('audio-cache-stats'),
   audioCacheCleanup: (clearAll) => ipcRenderer.invoke('audio-cache-cleanup', clearAll),
   farewellDone: () => ipcRenderer.send('farewell-done'),
-  onToggleUI: (cb) => {
-    ipcRenderer.on('toggle-ui', () => cb());
-  },
+  hideWindow: () => ipcRenderer.send('hide-window'),
+  onResizeSaved: (cb) => ipcRenderer.on('resize-saved', (_event, ok) => cb(ok)),
+
   onFocusChat: (cb) => {
     ipcRenderer.on('focus-chat', () => cb());
   },
   onFarewell: (cb) => {
     ipcRenderer.on('pet-farewell', () => cb());
-  },
-  onGameModeChanged: (cb) => {
-    ipcRenderer.on('game-mode-changed', (_event, enabled) => cb(Boolean(enabled)));
   }
-});
+};
+const stage = new URL(location.href).searchParams.get('window') === 'pet';
+const allowed = ['loadConfig','getRuntime','onRuntime','onStage','report','characterMenu','moveWindowBy','setWindowSize','setIgnoreMouse','onResizeSaved'];
+contextBridge.exposeInMainWorld('petAPI',stage ? Object.fromEntries(allowed.map(k=>[k,api[k]])) : api);

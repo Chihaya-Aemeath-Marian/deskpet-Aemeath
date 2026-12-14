@@ -1,0 +1,38 @@
+.ui-card {
+  position:absolute; bottom:calc(100% + 8px); width:min(100%,520px); max-height:min(70vh,calc(100vh - 128px));
+  display:flex; flex-direction:column; gap:9px; padding:13px; border-radius:21px;
+  pointer-events:auto; overflow:auto; overscroll-behavior:contain;
+  transition:opacity .18s, transform .18s, background-color .2s, border-color .2s, color .2s;
+}
+.ui-card > * {flex-shrink:0}
+.ui-card.hidden {
+  visibility:hidden; pointer-events:none; opacity:0; transform:translateY(7px);
+  transition:opacity .13s, transform .13s, visibility 0s .13s;
+}
+.ui-card h3 {color:var(--heading); font-size:14px; font-weight:650}
+.ui-card h3::before {content:'✧'; color:var(--focus); margin-right:6px}
+#panel-settings {overflow:hidden}
+#settings-nav {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px}
+#settings-nav button {padding-inline:2px; border-radius:14px}
+#panel-settings section {
+  flex:1 1 auto; min-height:0; overflow:auto; padding:3px 5px 4px 3px;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:9px; grid-auto-rows:max-content; animation:page-in .14s ease-out;
+}
+@keyframes page-in {from {opacity:.4; transform:translateX(4px)}}
+#panel-settings .row {flex-wrap:wrap}
+#panel-settings .input {flex-basis:90px}
+#btn-save-cfg {flex:1}
+#outfits button {flex:1 0 26%; border-radius:18px; padding-inline:4px}
+#outfits button[aria-busy=true] {color:var(--focus); background:var(--secondary); opacity:1}
+#voice-quick-select {flex:1 1 105px}
+.history-list {display:grid; gap:7px; padding-block:3px}
+.history-item {display:flex; flex-direction:column; gap:5px; padding:9px; background:var(--field); border:1px solid var(--border); border-radius:16px; overflow-wrap:anywhere}
+.history-user,.history-speech {user-select:text}
+.history-user {color:var(--muted)}
+.history-empty {text-align:center; color:var(--muted); padding:16px}
+.history-empty::before {content:'❄'; display:block; color:var(--accent); font-size:20px}
+
+.pet-size {display:flex; align-items:center; gap:7px; padding:3px 0}
+.pet-size label {display:flex; align-items:center; gap:8px; flex:1; min-width:0; color:var(--muted); font-size:12px}
+.pet-size input {flex:1; min-width:0; touch-action:none}
+.pet-size output {min-width:4ch; font-variant-numeric:tabular-nums; text-align:right; font-size:12px}

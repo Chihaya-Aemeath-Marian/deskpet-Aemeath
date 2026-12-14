@@ -87,7 +87,18 @@ export class TtsPlayer {
     });
   }
 
+  private paused = false;
+  public pauseAnalysis(value: boolean) {
+    if (value === this.paused) return;
+    this.paused = value;
+    if (value) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    } else this.pumpAnalyser();
+  }
+
   private pumpAnalyser = (): void => {
+    if (this.paused) return;
     if (!this.analyser || !this.freqData || !this.currentSource || !this.audioCtx) return;
 
     this.analyser.getByteFrequencyData(this.freqData);

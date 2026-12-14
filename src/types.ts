@@ -1,6 +1,6 @@
 export type ViewMode = 'full' | 'bust';
 
-export type LanguageCode = 'ja' | 'zh' | 'en';
+export type LanguageCode = 'ja' | 'zh' | 'en' | 'ko';
 
 export type HitZone = 'head' | 'face' | 'body' | 'none';
 
@@ -74,6 +74,13 @@ export type ExpressionId =
   | 'heart';
 
 export interface PetConfig {
+  version?:number;
+  readOnly?: boolean;
+  gameMode: boolean;
+  petHidden?: boolean;
+  uiLang: LanguageCode;
+  theme: 'snow' | 'cosmos';
+  zhScript: 'zh-Hans' | 'zh-Hant';
   pmxPath: string;
   activeOutfitId: string;
   outfits: OutfitPreset[];
@@ -96,7 +103,6 @@ export interface PetConfig {
   llmApiKey: string;
   viewMode: ViewMode;
   alwaysOnTop: boolean;
-  gameMode: boolean;
   windowWidth: number;
   windowHeight: number;
   windowX?: number;
@@ -171,13 +177,36 @@ export interface HistoryEntry {
   audioFile?: string;
 }
 
+export type Runtime = {
+  version:number; gameMode:boolean; petHidden:boolean; active:boolean; appHidden:boolean; controlVisible:boolean; alwaysOnTop:boolean;
+};
+type Viewer = import('./pet/PmxPetViewer').PmxPetViewer;
+type Methods = 'setExpression'|'playMotion'|'setAutoBehavior'|'setMusicReaction'|'setLipSync'|'setVmdLibrary'|'playRandomVmd'|'stopVmd'|'setLighting'|'triggerNod'|'setViewMode';
+export type StageCommand = { [M in Methods]: {type:M; args:Parameters<Viewer[M]>} }[Methods]
+  | {type:'bubble'; text:string; duration?:number}
+  | {type:'load'; path:string}
+  | {type:'theme'; theme:string}
+  | {type:'size'; value:number}
+  | {type:'reset'|'leave'|'commit'|'rollback'};
+export type StageEvent = {type:'ready'|'head'|'body'|'face'|'saveError'}
+  | {type:'loaded'; error?:string}
+  | {type:'vmd'; name?:string}
+  | {type:'size'; value:number}
+  | {type:'limit'};
 export interface PetAPI {
+  getRuntime():Promise<Runtime>;
+  onRuntime(cb:(state:Runtime)=>void):void;
+  stage(command:StageCommand):void;
+  report(event:StageEvent):void;
+  onStage(cb:(command:StageCommand)=>void):void;
+  onReport(cb:(event:StageEvent)=>void):void;
+  redock():void;
+  characterMenu():Promise<void>;
   loadConfig: () => Promise<PetConfig>;
   saveConfig: (partial: Partial<PetConfig>) => Promise<PetConfig>;
   setIgnoreMouse: (ignore: boolean) => void;
-  setGameMode: (enabled: boolean) => Promise<boolean>;
   moveWindowBy: (dx: number, dy: number) => void;
-  setWindowSize: (width: number, height: number) => Promise<PetConfig>;
+  setWindowSize: (width: number, height: number) => Promise<Partial<PetConfig>>;
   pickPmxFile: () => Promise<string | null>;
   pickAudioFile: () => Promise<string | null>;
   pickVmdDir: () => Promise<string | null>;
@@ -202,10 +231,10 @@ export interface PetAPI {
   audioCacheStats: () => Promise<{ count: number; totalMB: number }>;
   audioCacheCleanup: (clearAll?: boolean) => Promise<{ removed: number; totalMB: number; history: HistoryEntry[] }>;
   farewellDone: () => void;
-  onToggleUI: (cb: () => void) => void;
+  hideWindow: () => void;
+  onResizeSaved: (cb: (ok: boolean) => void) => void;
   onFocusChat: (cb: () => void) => void;
   onFarewell: (cb: () => void) => void;
-  onGameModeChanged: (cb: (enabled: boolean) => void) => void;
 }
 
 declare global {

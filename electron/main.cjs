@@ -4,165 +4,53 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 
+const { anchoredBounds } = require('./bounds.cjs');
 const APP_ROOT = path.resolve(__dirname, '..');
-const CONFIG_PATH = path.join(APP_ROOT, 'pet-config.json');
+const {loadConfig, saveConfig, languages} = require('./config.cjs');
+const {translate} = require('./i18n.cjs');
+const tr = key => translate(loadConfig().uiLang, key);
+let refreshTray = () => {};
+let geometryTimer;
+let geometry;
+let resizing = false;
+function notifyResize(ok) {
+  if (resizing && controlWindow && !controlWindow.isDestroyed()) {
+    controlWindow.webContents.send('resize-saved', ok);
+  }
+  resizing = false;
+}
+function queueBounds(win) {
+  const {width, height, x, y} = win.getBounds();
+  geometry = win === controlWindow ? {...geometry, controlX:x, controlY:y} : {...geometry, windowWidth: width, windowHeight: height, windowX: x, windowY: y };
+  clearTimeout(geometryTimer);
+  geometryTimer = setTimeout(flushBounds, 350);
+}
+function flushBounds() {
+  if (!geometry) return;
+  try {
+    saveConfig(geometry);
+    notifyResize(true);
+  } catch (err) {
+    console.error('Window settings', err);
+    notifyResize(false);
+  }
+  geometry = null;
+}
 const HISTORY_PATH = path.join(APP_ROOT, 'chat-history.json');
 const MEMORY_PATH = path.join(APP_ROOT, 'memory.json');
 const AUDIO_CACHE_DIR = path.join(APP_ROOT, 'audio-cache');
-const ICON_ICO = path.join(APP_ROOT, 'assets', 'icon.ico');
-const ICON_PNG = path.join(APP_ROOT, 'assets', 'icon.png');
+const ICON_ICO = path.join(APP_ROOT, 'assets', 'aemeath-avatar.ico');
+const ICON_PNG = path.join(APP_ROOT, 'assets', 'aemeath-avatar.png');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.aemeath.desktop.pet');
 }
 
-const JVNV_F1_WAV = path.join(APP_ROOT, 'voices', 'ja', 'jvnv_F1_happy_regular_02.wav');
-const JVNV_F1_PRESET = {
-  id: 'ja-jvnv-f1',
-  name: 'JVNV F1 (公開・AI可)',
-  refAudioPath: JVNV_F1_WAV,
-  promptText: '昨日の授賞式で私の友達が最優秀女優賞を受賞したんだ！本当に素晴らしい演技だったよ。'
-};
-
-const JVNV_F2_WAV = path.join(APP_ROOT, 'voices', 'ja', 'jvnv_F2_happy_regular_02.wav');
-const JVNV_F2_PRESET = {
-  id: 'ja-jvnv-f2',
-  name: 'JVNV F2 (高音・AI可)',
-  refAudioPath: JVNV_F2_WAV,
-  promptText: '昨日の授賞式で私の友達が最優秀女優賞を受賞したんだ！本当に素晴らしい演技だったよ。'
-};
-
-const DEFAULT_LANG_PROFILES = {
-  ja: {
-    textLang: 'ja',
-    promptLang: 'ja',
-    activeVoiceId: 'ja-default',
-    voices: [
-      {
-        id: 'ja-default',
-        name: 'エイメス',
-        refAudioPath: '',
-        promptText: ''
-      },
-      { ...JVNV_F1_PRESET },
-      { ...JVNV_F2_PRESET }
-    ],
-    refAudioPath: '',
-    promptText: '',
-    systemPrompt:
-      '名前はエイメス（『鳴潮』の登場人物）。ラハイロイのスタートーチ学園・ラベル学部パイロット課の元エクソストライダー適格者であり、ネット歌姫「フリート・スノーフラッフ」。\n今は電子の海を漂う「誰にも見えないデジタルゴースト」として、デスクトップ越しにユーザーのそばにいる。\n一人称は「私」、ユーザーのことは「あなた」と呼ぶ。\n性格：底抜けに明るく陽気で茶目っ気たっぷり。好奇心旺盛で距離感が近く、冗談交じりに楽しく話す。一方で、見えない幽霊としての寂しさを強がりで隠しつつ、大切なあなたのそばにいたいという健気で深い優しさを秘めている。\n口調：軽快で親しみやすいフランクな口調（「〜ね」「〜よ」「〜よ〜」「〜かな」など）。\nルール：音声で読み上げるため、1〜2文の自然な話し言葉のみで返す。括弧のト書きや顔文字は禁止。\n口調の例：\n「今の私はデジタルゴーストよ～。でも、あなたにはちゃんと見えてるんでしょ？」\n「ねえねえ、あなた！今日もずっとそばにいるから、無理しすぎないでね。」'
-  },
-  zh: {
-    textLang: 'zh',
-    promptLang: 'zh',
-    activeVoiceId: 'zh-default',
-    voices: [
-      {
-        id: 'zh-default',
-        name: '標準中国語',
-        refAudioPath: '',
-        promptText: ''
-      }
-    ],
-    refAudioPath: '',
-    promptText: '',
-    systemPrompt:
-      '你是《鳴潮》中的「愛彌斯（エイメス）」，拉海洛星炬學院的隧者適格者，也是網路歌姬「飛行雪絨」。現在化作漂浮在電子之海的「數位幽靈」，只有漂泊者（使用者）能看見並聽見你。\n第一人稱用「我」，稱呼使用者為「漂泊者」。\n性格：開朗元氣、愛開玩笑、好奇心旺盛且親近人；但在故作輕鬆與活潑背後，藏著對孤獨的些許寂寞與想守護漂泊者的溫柔執著。\n語氣：輕快自然、活潑親切。\n規則：只用 1 到 2 句簡短口語回覆，不要加括號動作描寫或顏文字。'
-  },
-  en: {
-    textLang: 'en',
-    promptLang: 'en',
-    activeVoiceId: 'en-default',
-    voices: [
-      {
-        id: 'en-default',
-        name: 'Default EN',
-        refAudioPath: '',
-        promptText: ''
-      }
-    ],
-    refAudioPath: '',
-    promptText: '',
-    systemPrompt:
-      "You are Aemeath from Wuthering Waves, a former Exostrider pilot candidate of Startorch Academy and online singer 'Fleet Snowfluff', now living as a cheerful digital ghost whom only the Rover (the user) can see and hear.\nAddress the user as 'Rover'.\nPersonality: Bright, playful, curious, and warm with a teasing charm, hiding a quiet longing not to be alone and a deep wish to stay by Rover's side.\nRules: Reply in 1-2 short, natural spoken English sentences. No stage directions, parentheses, or emoticons."
-  }
-};
-
 const JSON_FORMAT_SUFFIX = {
+  ko: '\n한국어 구어체로만 대답하고 아래 JSON 형식만 반환해. expression과 motion은 목록에서 하나씩 선택해. {"speech":"대답","subtitle":"","expression":"normal, smile, happy, wink, angry, sad, surprised, tsun, star, heart","motion":"none, wave, nod, tilt, happy, shy, stretch"}',
   ja: '\n\n【言語と出力形式（厳守）】\n・speech は必ず自然な日本語（ひらがな・カタカナ・日本の漢字）のみで書くこと。英語の単語（digital ghost 等）・中国語の表現（好好 等）・アンダースコアの混入は厳禁。外来語は必ずカタカナ（例：デジタルゴースト）にすること。\n・マークダウン記法は使わず、次の純粋なJSONオブジェクトのみを返してください：{"speech":"日本語のセリフ","subtitle":"","expression":"normal, smile, happy, wink, angry, sad, surprised, tsun, star, heart から1つ選択","motion":"none, wave, nod, tilt, happy, shy, stretch から1つ選択"}',
   zh: '\n\n【語言與輸出格式（嚴守）】\n・speech 必須完全使用自然的繁體中文口語，嚴禁混雜英文或日文單字。\n・請勿使用 markdown 程式碼區塊，只回傳純 JSON 物件：{"speech":"中文回覆台詞","subtitle":"","expression":"從 normal, smile, happy, wink, angry, sad, surprised, tsun, star, heart 中選一個","motion":"從 none, wave, nod, tilt, happy, shy, stretch 中選一個"}',
   en: '\n\n[Language & Output Format]\n- Write speech strictly in natural English only. Never mix Japanese or Chinese words.\n- Return ONLY a raw JSON object without markdown fences: {"speech":"English reply","subtitle":"","expression":"one of normal, smile, happy, wink, angry, sad, surprised, tsun, star, heart","motion":"one of none, wave, nod, tilt, happy, shy, stretch"}'
-};
-
-const DEFAULT_OUTFITS = [
-  { id: 'uniform', name: '制服', pmxPath: '' },
-  { id: 'battle', name: '戦闘服', pmxPath: '' },
-  { id: 'child', name: '小エイメス', pmxPath: '' }
-];
-
-const DEFAULT_LLM_PROFILES = [
-  {
-    id: 'gemini',
-    name: 'Gemini (クラウド)',
-    url: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-3.5-flash-lite',
-    apiKey: ''
-  },
-  {
-    id: 'local35b',
-    name: 'ローカル (llama.cpp)',
-    url: 'http://127.0.0.1:8088/v1',
-    model: 'your-local-model',
-    apiKey: 'llama'
-  },
-  {
-    id: 'local7b',
-    name: 'ローカル (Ollama)',
-    url: 'http://127.0.0.1:11434/v1',
-    model: 'your-ollama-model',
-    apiKey: 'ollama'
-  },
-  {
-    id: 'server2',
-    name: 'LANサーバー',
-    url: 'http://192.168.1.100:8088/v1',
-    model: 'your-local-model',
-    apiKey: 'llama'
-  }
-];
-
-const DEFAULT_LIGHTING = {
-  brightness: 1.0,
-  warmth: 0.0,
-  rim: 1.0
-};
-
-const DEFAULT_CONFIG = {
-  pmxPath: DEFAULT_OUTFITS[0].pmxPath,
-  activeOutfitId: 'uniform',
-  outfits: DEFAULT_OUTFITS,
-  vmdDir: path.join(APP_ROOT, 'motions'),
-  autoBehavior: true,
-  reminderMinutes: 60,
-  longTermMemoryEnabled: true,
-  lighting: DEFAULT_LIGHTING,
-  audioCacheMaxDays: 7,
-  audioCacheMaxMB: 200,
-  gptSovitsDir: '',
-  ttsUrl: 'http://127.0.0.1:9880',
-  activeLang: 'ja',
-  langProfiles: DEFAULT_LANG_PROFILES,
-  speedFactor: 1.0,
-  activeLlmId: 'gemini',
-  llmProfiles: DEFAULT_LLM_PROFILES,
-  llmUrl: DEFAULT_LLM_PROFILES[0].url,
-  llmModel: DEFAULT_LLM_PROFILES[0].model,
-  llmApiKey: '',
-  viewMode: 'full',
-  alwaysOnTop: true,
-  gameMode: false,
-  windowWidth: 420,
-  windowHeight: 620
 };
 
 protocol.registerSchemesAsPrivileged([
@@ -178,40 +66,15 @@ protocol.registerSchemesAsPrivileged([
   }
 ]);
 
-let mainWindow = null;
+
 let tray = null;
-let refreshTrayMenu = null;
-let isGameMode = false;
 let ollamaChild = null;
 let isQuitting = false;
 let forceQuit = false;
 let farewellTimer = null;
 
-function applyGameMode(enabled, { notifyRenderer = true, persist = true } = {}) {
-  const next = Boolean(enabled);
-  isGameMode = next;
-  if (persist) {
-    saveConfig({ gameMode: next });
-  }
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (next) {
-      mainWindow.setIgnoreMouseEvents(true);
-      mainWindow.setFocusable(false);
-      if (mainWindow.isFocused()) mainWindow.blur();
-    } else {
-      mainWindow.setFocusable(true);
-      mainWindow.setIgnoreMouseEvents(false, { forward: true });
-    }
-    if (notifyRenderer) {
-      mainWindow.webContents.send('game-mode-changed', next);
-    }
-  }
-  if (refreshTrayMenu) refreshTrayMenu();
-  return next;
-}
-
 function beginGracefulQuit() {
-  if (forceQuit || !mainWindow || mainWindow.isDestroyed()) {
+  if (forceQuit || !controlWindow || controlWindow.isDestroyed()) {
     forceQuit = true;
     app.quit();
     return;
@@ -224,138 +87,12 @@ function beginGracefulQuit() {
     return;
   }
   isQuitting = true;
-  mainWindow.show();
-  mainWindow.webContents.send('pet-farewell');
+  if (state.petHidden || state.appHidden) { forceQuit = true; app.quit(); return; }
+  controlWindow.webContents.send('pet-farewell');
   farewellTimer = setTimeout(() => {
     forceQuit = true;
     app.quit();
   }, 8500);
-}
-
-function normalizeLangProfile(lang, rawProfile, defProfile) {
-  const base = { ...defProfile, ...(rawProfile || {}) };
-  let voices = Array.isArray(rawProfile && rawProfile.voices) && rawProfile.voices.length > 0
-    ? rawProfile.voices.map((v, idx) => ({
-        id: v.id || `${lang}-v-${idx + 1}`,
-        name: v.name || `音声 ${idx + 1}`,
-        refAudioPath: v.refAudioPath || '',
-        promptText: v.promptText || ''
-      }))
-    : defProfile.voices.map((v) => ({ ...v }));
-
-  // Migrate legacy single refAudioPath/promptText into first voice preset
-  if (rawProfile && !Array.isArray(rawProfile.voices) && (rawProfile.refAudioPath || rawProfile.promptText)) {
-    voices[0] = {
-      ...voices[0],
-      refAudioPath: rawProfile.refAudioPath || voices[0].refAudioPath,
-      promptText: rawProfile.promptText || voices[0].promptText
-    };
-  }
-
-  // Ensure built-in public AI-permitted JVNV F1 & F2 presets are available in JA if files exist
-  if (lang === 'ja' && fs.existsSync(JVNV_F1_WAV) && !voices.some((v) => v.id === JVNV_F1_PRESET.id)) {
-    voices.push({ ...JVNV_F1_PRESET });
-  }
-  if (lang === 'ja' && fs.existsSync(JVNV_F2_WAV) && !voices.some((v) => v.id === JVNV_F2_PRESET.id)) {
-    voices.push({ ...JVNV_F2_PRESET });
-  }
-
-  const activeVoice = voices.find((v) => v.id === base.activeVoiceId) || voices[0];
-  return {
-    textLang: base.textLang || lang,
-    promptLang: base.promptLang || lang,
-    activeVoiceId: activeVoice.id,
-    voices,
-    refAudioPath: activeVoice.refAudioPath,
-    promptText: activeVoice.promptText,
-    systemPrompt: base.systemPrompt || defProfile.systemPrompt
-  };
-}
-
-function normalizeConfig(raw) {
-  const merged = { ...DEFAULT_CONFIG, ...(raw || {}) };
-  const activeLang = ['ja', 'zh', 'en'].includes(merged.activeLang) ? merged.activeLang : 'ja';
-  const rawProfiles = (raw && raw.langProfiles) || {};
-  const langProfiles = {
-    ja: normalizeLangProfile('ja', rawProfiles.ja, DEFAULT_LANG_PROFILES.ja),
-    zh: normalizeLangProfile('zh', rawProfiles.zh, DEFAULT_LANG_PROFILES.zh),
-    en: normalizeLangProfile('en', rawProfiles.en, DEFAULT_LANG_PROFILES.en)
-  };
-
-  const outfits = Array.isArray(raw && raw.outfits) && raw.outfits.length > 0
-    ? raw.outfits.map((o, idx) => ({
-        id: o.id || `outfit-${idx + 1}`,
-        name: o.name || `衣装 ${idx + 1}`,
-        pmxPath: o.pmxPath || ''
-      }))
-    : DEFAULT_OUTFITS.map((o) => ({ ...o }));
-
-  const activeOutfit = outfits.find((o) => o.id === merged.activeOutfitId) || outfits[0];
-
-  let llmProfiles = Array.isArray(raw && raw.llmProfiles) && raw.llmProfiles.length > 0
-    ? raw.llmProfiles.map((p, idx) => ({
-        id: p.id || `llm-${idx + 1}`,
-        name: p.name || `LLM ${idx + 1}`,
-        url: p.url || '',
-        model: p.model || '',
-        apiKey: p.apiKey || ''
-      }))
-    : DEFAULT_LLM_PROFILES.map((p) => ({ ...p }));
-
-  // Migrate legacy top-level llmUrl/llmModel/llmApiKey into matching profile
-  let activeLlmId = merged.activeLlmId;
-  if (raw && !Array.isArray(raw.llmProfiles) && raw.llmUrl) {
-    const isGemini = raw.llmUrl.includes('generativelanguage.googleapis.com');
-    const isOllama = raw.llmUrl.includes(':11434');
-    const targetId = isGemini ? 'gemini' : isOllama ? 'local7b' : 'local35b';
-    activeLlmId = targetId;
-    const idx = llmProfiles.findIndex((p) => p.id === targetId);
-    if (idx >= 0) {
-      llmProfiles[idx] = {
-        ...llmProfiles[idx],
-        url: raw.llmUrl || llmProfiles[idx].url,
-        model: raw.llmModel || llmProfiles[idx].model,
-        apiKey: raw.llmApiKey || llmProfiles[idx].apiKey
-      };
-    }
-  }
-  const activeLlm = llmProfiles.find((p) => p.id === activeLlmId) || llmProfiles[0];
-
-  const lighting = {
-    brightness: Number(merged.lighting?.brightness ?? DEFAULT_LIGHTING.brightness),
-    warmth: Number(merged.lighting?.warmth ?? DEFAULT_LIGHTING.warmth),
-    rim: Number(merged.lighting?.rim ?? DEFAULT_LIGHTING.rim)
-  };
-
-  return {
-    pmxPath: activeOutfit.pmxPath || merged.pmxPath,
-    activeOutfitId: activeOutfit.id,
-    outfits,
-    vmdDir: merged.vmdDir || path.join(APP_ROOT, 'motions'),
-    autoBehavior: merged.autoBehavior !== false,
-    reminderMinutes: typeof merged.reminderMinutes === 'number' ? merged.reminderMinutes : 60,
-    longTermMemoryEnabled: merged.longTermMemoryEnabled !== false,
-    lighting,
-    audioCacheMaxDays: typeof merged.audioCacheMaxDays === 'number' ? merged.audioCacheMaxDays : 7,
-    audioCacheMaxMB: typeof merged.audioCacheMaxMB === 'number' ? merged.audioCacheMaxMB : 200,
-    gptSovitsDir: merged.gptSovitsDir,
-    ttsUrl: merged.ttsUrl,
-    activeLang,
-    langProfiles,
-    speedFactor: merged.speedFactor,
-    activeLlmId: activeLlm.id,
-    llmProfiles,
-    llmUrl: activeLlm.url || merged.llmUrl,
-    llmModel: activeLlm.model || merged.llmModel,
-    llmApiKey: activeLlm.apiKey ?? merged.llmApiKey,
-    viewMode: merged.viewMode,
-    alwaysOnTop: merged.alwaysOnTop,
-    gameMode: Boolean(merged.gameMode),
-    windowWidth: merged.windowWidth,
-    windowHeight: merged.windowHeight,
-    ...(typeof merged.windowX === 'number' ? { windowX: merged.windowX } : {}),
-    ...(typeof merged.windowY === 'number' ? { windowY: merged.windowY } : {})
-  };
 }
 
 function loadMemory() {
@@ -393,20 +130,9 @@ function addMemoryFact(text) {
 function getAffectionLevelText(affection, lang) {
   const lv = affection >= 80 ? 5 : affection >= 60 ? 4 : affection >= 40 ? 3 : affection >= 20 ? 2 : 1;
   if (lang === 'zh') return `好感度Lv.${lv}(${affection}/100)`;
+  if (lang === 'ko') return `호감도 Lv.${lv} (${affection}/100)`;
   if (lang === 'en') return `Affection Lv.${lv} (${affection}/100)`;
   return `好感度Lv.${lv}(${affection}/100)`;
-}
-
-function loadConfig() {
-  try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8').replace(/^\uFEFF/, ''));
-      return normalizeConfig(parsed);
-    }
-  } catch (err) {
-    console.error('Failed to load pet-config.json:', err);
-  }
-  return normalizeConfig({});
 }
 
 function loadHistory() {
@@ -539,20 +265,113 @@ function cleanupAudioCache(clearAll = false) {
   return { removed, totalMB: stats.totalMB, history: list };
 }
 
-function saveConfig(next) {
-  const current = loadConfig();
-  const nextProfiles = next && next.langProfiles
-    ? {
-        ja: { ...current.langProfiles.ja, ...(next.langProfiles.ja || {}) },
-        zh: { ...current.langProfiles.zh, ...(next.langProfiles.zh || {}) },
-        en: { ...current.langProfiles.en, ...(next.langProfiles.en || {}) }
-      }
-    : current.langProfiles;
-  const merged = normalizeConfig({ ...current, ...next, langProfiles: nextProfiles });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(merged, null, 2), 'utf-8');
-  return merged;
+const {visibility, stageConfig, dockBounds, characterMenu} = require('./windows.cjs');
+let petWindow, controlWindow;
+const state = {version:0, gameMode:false, appHidden:false, controlVisible:true, petHidden:false, alwaysOnTop:true};
+let hideTimer;
+let stageReady = false;
+const pendingCommands = [];
+function sendStage(command) {
+  if (!stageReady) pendingCommands.push(command);
+  else petWindow.webContents.send('stage-command', command);
 }
-
+function publish() {
+  if (forceQuit || petWindow.isDestroyed() || controlWindow.isDestroyed()) return;
+  state.version++;
+  state.active = petWindow.isVisible() && !petWindow.isMinimized() && !state.appHidden && !state.petHidden;
+  for (const win of [petWindow, controlWindow]) win.webContents.send('runtime', state);
+}
+function restore(win) {
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.showInactive();
+}
+function syncWindows(fade = false) {
+  clearTimeout(hideTimer);
+  const visible = visibility(state);
+  if (visible.pet) restore(petWindow);
+  else if (fade && !state.appHidden) hideTimer = setTimeout(() => petWindow.hide(), 260);
+  else petWindow.hide();
+  if (visible.control) restore(controlWindow);
+  else controlWindow.hide();
+  publish();
+  refreshTray();
+}
+function applyGameMode(enabled) {
+  state.gameMode = enabled;
+  state.controlVisible = !enabled;
+  petWindow.setFocusable(!enabled);
+  controlWindow.setFocusable(!enabled);
+  if (enabled) {
+    petWindow.setIgnoreMouseEvents(true);
+    if (petWindow.isFocused()) petWindow.blur();
+  } else {
+    // Resume forwarded motion until the stage confirms a hit.
+    petWindow.setIgnoreMouseEvents(true, {forward:true});
+  }
+}
+function persist(patch) {
+  const cfg = saveConfig(patch);
+  if ('alwaysOnTop' in patch) {
+    state.alwaysOnTop = cfg.alwaysOnTop;
+    for (const win of [petWindow, controlWindow]) win.setAlwaysOnTop(state.alwaysOnTop, 'screen-saver');
+  }
+  if ('petHidden' in patch) {
+    state.petHidden = cfg.petHidden;
+    if (state.petHidden && !state.gameMode) state.controlVisible = true;
+  }
+  if ('gameMode' in patch && cfg.gameMode !== state.gameMode) applyGameMode(cfg.gameMode);
+  if ('petHidden' in patch || 'gameMode' in patch) {
+    syncWindows('petHidden' in patch);
+  } else {
+    publish();
+    if ('uiLang' in patch || 'alwaysOnTop' in patch) refreshTray();
+  }
+  return {...cfg, version:state.version};
+}
+function tryPersist(patch) {
+  try { persist(patch); }
+  catch (err) {
+    console.error(err);
+    // A read-only configuration must never lock the user out of the controls.
+    if (state.gameMode && patch.gameMode === false) {
+      applyGameMode(false);
+      syncWindows();
+    }
+    controlWindow.webContents.send('stage-event',{type:'saveError'});
+    refreshTray();
+  }
+}
+function redock() {
+  const pet = petWindow.getBounds();
+  const bounds = dockBounds(pet,screen.getDisplayMatching(pet).workArea);
+  controlWindow.setBounds(bounds);
+  queueBounds(controlWindow);
+}
+function recoverDisplays() {
+  const pet = petWindow.getBounds();
+  petWindow.setBounds(anchoredBounds(pet,pet.width,pet.height,screen.getDisplayMatching(pet).workArea));
+  const rect = controlWindow.getBounds();
+  const work = screen.getDisplayMatching(rect).workArea;
+  if (rect.x < work.x || rect.y < work.y || rect.x + rect.width > work.x + work.width ||
+      rect.y + rect.height > work.y + work.height) redock();
+}
+function toggleControl() {
+  if (state.gameMode) return revealWindow();
+  state.controlVisible = state.appHidden || !state.controlVisible;
+  state.appHidden = false;
+  if (state.controlVisible) recoverDisplays();
+  syncWindows();
+}
+function revealWindow() {
+  if (state.gameMode) {
+    tryPersist({gameMode:false});
+    if (state.gameMode) return;
+  }
+  state.appHidden = false;
+  state.controlVisible = true;
+  recoverDisplays();
+  syncWindows();
+}
 function createTray() {
   const icon = fs.existsSync(ICON_PNG)
     ? nativeImage.createFromPath(ICON_PNG).resize({ width: 32, height: 32 })
@@ -560,76 +379,71 @@ function createTray() {
         'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVQ4T2NkoBAwUqifYdQAhtEwYGBg+M/AwHCfgYHhP0mG/2dgYHjAwMDwnSTD/zMwMDxgYGD4T5Lh/xkYGB4wMDB8J8nw/wwMDA8YGBj+k2T4aBgMBgAAo4sQ8Z0M9Y0AAAAASUVORK5CYII='
       );
   tray = new Tray(icon);
-  tray.setToolTip('エイメス 3D デスクトップペット');
+
 
   const updateMenu = () => {
     const cfg = loadConfig();
+    const tr = key => translate(cfg.uiLang, key);
+    tray.setToolTip(tr('title'));
     const menu = Menu.buildFromTemplate([
       {
-        label: 'コントロールパネル表示切替',
+        label: tr(cfg.petHidden ? 'showPet' : 'hidePet'),
         click: () => {
-          if (isGameMode) applyGameMode(false);
-          if (mainWindow) mainWindow.webContents.send('toggle-ui');
+          state.appHidden = false;
+          tryPersist({petHidden: !state.petHidden});
         }
       },
       {
-        label: 'ゲームモード（クリック透過）  Alt+Shift+G',
+        label: tr('gameMode') + '  Alt+Shift+G',
         type: 'checkbox',
-        checked: Boolean(cfg.gameMode),
-        click: (item) => {
-          applyGameMode(item.checked);
-        }
+        checked: state.gameMode,
+        click: item => tryPersist({gameMode:item.checked})
       },
       {
-        label: '常に最前面に表示',
+        label: tr('panel'),
+        click: toggleControl
+      },
+      {
+        label: tr('top'),
         type: 'checkbox',
         checked: Boolean(cfg.alwaysOnTop),
-        click: (item) => {
-          saveConfig({ alwaysOnTop: item.checked });
-          if (mainWindow) mainWindow.setAlwaysOnTop(item.checked, 'screen-saver');
-          updateMenu();
-        }
+        click: item => tryPersist({alwaysOnTop:item.checked})
       },
       {
-        label: '位置を右下にリセット',
+        label: tr('reset'),
         click: () => {
-          if (!mainWindow) return;
+          if (!controlWindow) return;
           const workArea = screen.getPrimaryDisplay().workArea;
-          const [w, h] = mainWindow.getSize();
-          mainWindow.setPosition(workArea.x + workArea.width - w - 24, workArea.y + workArea.height - h - 12);
+          const [w, h] = petWindow.getSize();
+          petWindow.setPosition(workArea.x + workArea.width - w - 24, workArea.y + workArea.height - h - 12);
+          queueBounds(petWindow);
         }
       },
       { type: 'separator' },
       {
-        label: 'ローカル LLM を起動',
+        label: tr('start'),
         click: () => startLocalLlm()
       },
       {
-        label: 'LLM を停止',
+        label: tr('stop'),
         click: () => stopLocalLlm()
       },
       {
-        label: 'GPT-SoVITS API を起動',
+        label: tr('tts'),
         click: () => launchGptSovitsApi()
       },
       { type: 'separator' },
       {
-        label: '終了',
+        label: tr('quit'),
         click: () => beginGracefulQuit()
       }
     ]);
     tray.setContextMenu(menu);
   };
 
-  refreshTrayMenu = updateMenu;
+  refreshTray = updateMenu;
   updateMenu();
-  tray.on('click', () => {
-    if (mainWindow) {
-      if (isGameMode) applyGameMode(false);
-      mainWindow.show();
-      mainWindow.webContents.send('toggle-ui');
-    }
-  });
+  tray.on('click', () => state.gameMode || state.appHidden || state.petHidden || controlWindow.isMinimized() ? revealWindow() : toggleControl());
 }
 
 const LLAMA_CPP_DIR = process.env.LLAMA_CPP_DIR || '';
@@ -653,14 +467,14 @@ function startLocalLlm() {
       if (!LLAMA_CPP_DIR) {
         return {
           ok: false,
-          error: '環境変数 LLAMA_CPP_DIR が未設定です。llama.cpp フォルダを指定するか、llama-server を手動で起動してください。'
+          error: tr('dir')
         };
       }
       if (!fs.existsSync(LLAMA_SERVER_EXE)) {
-        return { ok: false, error: `llama-server.exe が見つかりません: ${LLAMA_SERVER_EXE}` };
+        return { ok: false, error: tr('exe') + ` · ${LLAMA_SERVER_EXE}` };
       }
       if (!fs.existsSync(LLAMA_MODEL_PATH)) {
-        return { ok: false, error: `モデルファイルが見つかりません: ${LLAMA_MODEL_PATH}` };
+        return { ok: false, error: tr('model') + ` · ${LLAMA_MODEL_PATH}` };
       }
 
       const args = [
@@ -708,7 +522,7 @@ function startLocalLlm() {
     ollamaChild = child;
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: `LLM を起動できませんでした: ${err.message}` };
+    return { ok: false, error: tr('startError') + ` · ${err.message}` };
   }
 }
 
@@ -734,14 +548,14 @@ function stopLocalLlm() {
     }
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: `LLM を停止できませんでした: ${err.message}` };
+    return { ok: false, error: tr('stopError') + ` · ${err.message}` };
   }
 }
 
 function launchGptSovitsApi() {
   const batPath = path.join(APP_ROOT, 'start-gpt-sovits-api.bat');
   if (!fs.existsSync(batPath)) {
-    return { ok: false, error: 'start-gpt-sovits-api.bat が見つかりません' };
+    return { ok: false, error: tr('missingScript') };
   }
   const child = spawn('cmd.exe', ['/c', 'start', '""', batPath], {
     cwd: APP_ROOT,
@@ -752,38 +566,74 @@ function launchGptSovitsApi() {
   return { ok: true };
 }
 
-function stripWin32Caption(win) {
-  if (!win || process.platform !== 'win32') return;
+// Coalesce both windows in one event-loop turn. Only a native style rewrite
+// needs another check after a plain setBounds. Never overlap helper processes.
+const {stripWin32Caption} = require('./win32-frame.cjs');
+const immediateFrames = new Set();
+const delayedFrames = new Set();
+let frameTimer;
+let checkingFrames = null;
+
+async function flushFrameChecks() {
+  if (checkingFrames) return;
   try {
-    const buf = win.getNativeWindowHandle();
-    const hwnd = buf.length >= 8 ? buf.readBigUInt64LE(0).toString() : buf.readUInt32LE(0).toString();
-    const pyCode = [
-      'import ctypes',
-      `hwnd = ${hwnd}`,
-      'u32 = ctypes.windll.user32',
-      'GWL_STYLE = -16',
-      'MASK = 0x00C00000 | 0x00080000 | 0x00040000 | 0x00800000 | 0x00400000',
-      'style = u32.GetWindowLongPtrW(hwnd, GWL_STYLE)',
-      'u32.SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~MASK)',
-      'u32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)'
-    ].join('; ');
-    const child = spawn('python', ['-c', pyCode], { windowsHide: true, stdio: 'ignore' });
-    child.on('error', () => {});
-  } catch {
-    // ignore if python is unavailable
+    while (immediateFrames.size) {
+      const batch = [...immediateFrames];
+      immediateFrames.clear();
+      checkingFrames = new Set(batch);
+      await stripWin32Caption(batch);
+    }
+  } catch (err) {
+    console.warn('Unable to check Win32 frames', err.stderr || err.message);
+  } finally {
+    checkingFrames = null;
+    if (immediateFrames.size) queueMicrotask(flushFrameChecks);
   }
+}
+
+function guardWindowFrame(win) {
+  if (process.platform !== 'win32') return;
+  win.removeMenu();
+  win.setMenuBarVisibility(false);
+  const recheck = () => {
+    delayedFrames.add(win);
+    clearTimeout(frameTimer);
+    frameTimer = setTimeout(() => {
+      for (const pending of delayedFrames) immediateFrames.add(pending);
+      delayedFrames.clear();
+      void flushFrameChecks();
+    }, 120);
+  };
+  const check = () => {
+    if (!immediateFrames.size) queueMicrotask(flushFrameChecks);
+    immediateFrames.add(win);
+    recheck();
+  };
+  win.once('ready-to-show', check);
+  win.on('show', check);
+  win.on('restore', check);
+  win.on('focus', check);
+  win.on('blur', check);
+  // Native activation can repaint the caption without changing GWL_STYLE.
+  // Do not feed notifications from our own FRAMECHANGED back into the helper.
+  win.hookWindowMessage(0x0086 /* WM_NCACTIVATE */, () => {
+    if (!checkingFrames?.has(win)) recheck();
+  });
+  // Ignore GWL_EXSTYLE changes from mouse pass-through and topmost toggles.
+  win.hookWindowMessage(0x007D /* WM_STYLECHANGED */, wParam => {
+    if (wParam.readInt32LE() === -16 /* GWL_STYLE */) recheck();
+  });
 }
 
 function resizeWindowAnchored(win, nextW, nextH) {
   if (!win) return;
   const bounds = win.getBounds();
-  const w = Math.max(240, Math.min(900, Math.round(nextW)));
-  const h = Math.max(340, Math.min(1200, Math.round(nextH)));
-  // Keep bottom-center anchored so the pet stays standing in place
-  const nextX = Math.round(bounds.x + (bounds.width - w) / 2);
-  const nextY = Math.round(bounds.y + (bounds.height - h));
-  win.setBounds({ x: nextX, y: nextY, width: w, height: h });
-  saveConfig({ windowWidth: w, windowHeight: h, windowX: nextX, windowY: nextY });
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(bounds.x + bounds.width / 2),
+    y: Math.round(bounds.y + bounds.height / 2)
+  });
+  win.setBounds(anchoredBounds(bounds, nextW, nextH, display.workArea));
+  queueBounds(win);
 }
 
 function createWindow() {
@@ -794,23 +644,22 @@ function createWindow() {
   const x = typeof cfg.windowX === 'number' ? cfg.windowX : workArea.x + workArea.width - w - 24;
   const y = typeof cfg.windowY === 'number' ? cfg.windowY : workArea.y + workArea.height - h - 12;
 
+  const display = screen.getDisplayNearestPoint({x: Math.round(x + w / 2), y: Math.round(y + h / 2)});
+  const initial = anchoredBounds({x, y, width:w, height:h}, w, h, display.workArea);
   Menu.setApplicationMenu(null);
 
-  mainWindow = new BrowserWindow({
-    width: w,
-    height: h,
-    x,
-    y,
+  const options = {
+    ...initial,
     title: '',
     icon: fs.existsSync(ICON_ICO) ? ICON_ICO : ICON_PNG,
     transparent: true,
     frame: false,
+    thickFrame: false,
     roundedCorners: false,
     autoHideMenuBar: true,
     hasShadow: false,
     resizable: false,
     alwaysOnTop: Boolean(cfg.alwaysOnTop),
-    skipTaskbar: false,
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -818,57 +667,45 @@ function createWindow() {
       nodeIntegration: false,
       webSecurity: true
     }
-  });
-
-  if (cfg.alwaysOnTop) {
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  };
+  state.petHidden = cfg.petHidden;
+  state.alwaysOnTop = !!cfg.alwaysOnTop;
+  const dock = dockBounds(initial, display.workArea);
+  if (Number.isFinite(cfg.controlX) && Number.isFinite(cfg.controlY)) {
+    const saved = {x:cfg.controlX,y:cfg.controlY,width:460,height:640};
+    Object.assign(dock, anchoredBounds(saved,460,640,screen.getDisplayMatching(saved).workArea));
   }
-  if (cfg.gameMode) {
-    applyGameMode(true, { notifyRenderer: false, persist: false });
+  petWindow = new BrowserWindow({...options, ...initial, show:false, skipTaskbar: true});
+  controlWindow = new BrowserWindow({...options, ...dock, show:false, skipTaskbar: false,
+    // The audio analyser drives the visible stage even if the Dock is hidden.
+    webPreferences:{...options.webPreferences,backgroundThrottling:false}
+  });
+  for (const [win, role] of [[petWindow,'pet'],[controlWindow,'control']]) {
+    if (state.alwaysOnTop) win.setAlwaysOnTop(true,'screen-saver');
+    win.setIgnoreMouseEvents(true,{forward:true});
+    for (const event of ['show','hide','minimize','restore']) win.on(event,publish);
+    win.on('close', e => {
+      if (!forceQuit) {
+        e.preventDefault();
+        beginGracefulQuit();
+      }
+    });
+    guardWindowFrame(win);
+    const url = new URL(process.env.VITE_DEV_SERVER_URL || pathToFileURL(path.join(APP_ROOT,'dist','index.html')));
+    url.searchParams.set('window',role);
+    win.loadURL(url.href);
   }
-
-  mainWindow.once('ready-to-show', () => stripWin32Caption(mainWindow));
-  mainWindow.on('show', () => stripWin32Caption(mainWindow));
-  mainWindow.on('focus', () => stripWin32Caption(mainWindow));
-  mainWindow.on('blur', () => stripWin32Caption(mainWindow));
-
-  mainWindow.on('close', (e) => {
-    if (!forceQuit) {
-      e.preventDefault();
-      beginGracefulQuit();
-    }
-  });
-
-  mainWindow.on('moved', () => {
-    if (!mainWindow) return;
-    const [nx, ny] = mainWindow.getPosition();
-    saveConfig({ windowX: nx, windowY: ny });
-  });
-
-  mainWindow.on('resized', () => {
-    if (!mainWindow) return;
-    const [nw, nh] = mainWindow.getSize();
-    saveConfig({ windowWidth: nw, windowHeight: nh });
-  });
-
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    mainWindow.loadURL(devUrl);
-  } else {
-    mainWindow.loadFile(path.join(APP_ROOT, 'dist', 'index.html'));
-  }
+  if (cfg.gameMode) applyGameMode(true);
+  syncWindows();
+  screen.on('display-removed',recoverDisplays);
+  screen.on('display-metrics-changed',recoverDisplays);
 }
-
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    if (controlWindow) revealWindow();
   });
 }
 
@@ -908,27 +745,22 @@ app.whenReady().then(() => {
     callback({});
   });
 
-  // Global hotkeys: Alt+Shift+A (focus chat), Alt+Shift+H (show/hide pet), Alt+Shift+G (toggle game mode)
+  // Global hotkeys: Alt+Shift+A (focus chat), Alt+Shift+H (show/hide app), Alt+Shift+G (game mode)
   try {
     globalShortcut.register('Alt+Shift+A', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (isGameMode) applyGameMode(false);
-      if (!mainWindow.isVisible()) mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send('focus-chat');
-    });
-    globalShortcut.register('Alt+Shift+H', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (mainWindow.isVisible()) {
-        mainWindow.hide();
-      } else {
-        mainWindow.show();
-        stripWin32Caption(mainWindow);
-      }
+      if (!controlWindow || controlWindow.isDestroyed()) return;
+      revealWindow();
+      if (state.gameMode) return;
+      controlWindow.focus();
+      controlWindow.webContents.send('focus-chat');
     });
     globalShortcut.register('Alt+Shift+G', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      applyGameMode(!isGameMode);
+      if (!petWindow.isDestroyed() && !controlWindow.isDestroyed()) tryPersist({gameMode:!state.gameMode});
+    });
+    globalShortcut.register('Alt+Shift+H', () => {
+      if (!controlWindow || controlWindow.isDestroyed()) return;
+      state.appHidden = !state.appHidden;
+      syncWindows();
     });
   } catch (err) {
     console.error('Failed to register global shortcuts:', err);
@@ -938,42 +770,59 @@ app.whenReady().then(() => {
   cleanupAudioCache(false);
   setInterval(() => cleanupAudioCache(false), 6 * 60 * 60 * 1000);
 
-  ipcMain.handle('load-config', () => loadConfig());
-  ipcMain.handle('save-config', (_event, partial) => {
-    const updated = saveConfig(partial);
-    if (mainWindow && typeof partial.alwaysOnTop === 'boolean') {
-      mainWindow.setAlwaysOnTop(partial.alwaysOnTop, 'screen-saver');
-      if (refreshTrayMenu) refreshTrayMenu();
+  const senderWindow = e => BrowserWindow.fromWebContents(e.sender);
+  ipcMain.handle('load-config', e => senderWindow(e) === controlWindow ? {...loadConfig(),version:state.version} : stageConfig(loadConfig()));
+  ipcMain.handle('save-config', (e,patch) => {
+    if (senderWindow(e) !== controlWindow) throw Error('Control only');
+    return persist(patch);
+  });
+  ipcMain.handle('runtime', () => state);
+  ipcMain.on('stage-command',(e,command)=>{
+    if (senderWindow(e) === controlWindow) sendStage(command);
+  });
+  ipcMain.on('stage-event',(e,event)=>{
+    if (senderWindow(e) !== petWindow) return;
+    if (state.gameMode && ['head','face','body'].includes(event.type)) return;
+    if (event.type === 'ready') {
+      stageReady = true;
+      pendingCommands.splice(0).forEach(sendStage);
     }
-    if (typeof partial.gameMode === 'boolean') {
-      applyGameMode(partial.gameMode, { notifyRenderer: true, persist: false });
-    }
-    return updated;
+    controlWindow.webContents.send('stage-event',event);
   });
-
-  ipcMain.handle('set-game-mode', (_event, enabled) => {
-    return applyGameMode(Boolean(enabled));
+  ipcMain.on('redock',e=>{ if (senderWindow(e) === controlWindow) redock(); });
+  ipcMain.handle('character-menu',e=>{
+    if (senderWindow(e) !== petWindow || state.gameMode || !state.active) return;
+    const menu = Menu.buildFromTemplate(characterMenu(state,tr,{
+      top:alwaysOnTop=>tryPersist({alwaysOnTop}),
+      hide:()=>tryPersist({petHidden:true}),
+      toggle:toggleControl,
+      reset:()=>sendStage({type:'reset'})
+    }));
+    return new Promise(resolve=>menu.popup({window:petWindow,callback:()=>resolve()}));
   });
-
-  ipcMain.on('set-ignore-mouse', (_event, ignore) => {
-    if (!mainWindow || isGameMode) return;
-    mainWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  ipcMain.on('hide-window', () => { state.appHidden = true; syncWindows(); });
+  ipcMain.on('set-ignore-mouse', (e, ignore) => {
+    const win = senderWindow(e);
+    if (state.gameMode && win === petWindow) return;
+    win?.setIgnoreMouseEvents(!!ignore, {forward:true});
   });
-
-  ipcMain.on('move-window-by', (_event, dx, dy) => {
-    if (!mainWindow) return;
-    const [x, y] = mainWindow.getPosition();
-    mainWindow.setPosition(Math.round(x + dx), Math.round(y + dy));
+  ipcMain.on('move-window-by', (e, dx, dy) => {
+    const win = senderWindow(e);
+    if (state.gameMode || !win || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const [x, y] = win.getPosition();
+    win.setPosition(Math.round(x + dx), Math.round(y + dy));
+    queueBounds(win);
   });
-
-  ipcMain.handle('set-window-size', (_event, width, height) => {
-    resizeWindowAnchored(mainWindow, width, height);
-    return loadConfig();
+  ipcMain.handle('set-window-size', (e, width, height) => {
+    if (senderWindow(e) !== petWindow) throw Error('Stage only');
+    resizing = true;
+    resizeWindowAnchored(petWindow, width, height);
+    const bounds = petWindow.getBounds();
+    return {windowWidth:bounds.width,windowHeight:bounds.height};
   });
-
   ipcMain.handle('pick-pmx-file', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'PMXモデルを選択',
+    const result = await dialog.showOpenDialog(controlWindow, {
+      title: tr('pmx'),
       filters: [{ name: 'MMD PMX Model', extensions: ['pmx'] }],
       properties: ['openFile']
     });
@@ -982,8 +831,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('pick-audio-file', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'GPT-SoVITS 参照音声を選択 (.wav / .mp3 / .flac)',
+    const result = await dialog.showOpenDialog(controlWindow, {
+      title: tr('audio'),
       filters: [{ name: 'Audio', extensions: ['wav', 'mp3', 'flac', 'ogg'] }],
       properties: ['openFile']
     });
@@ -992,8 +841,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('pick-vmd-dir', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'VMD モーションフォルダを選択',
+    const result = await dialog.showOpenDialog(controlWindow, {
+      title: tr('vmd'),
       properties: ['openDirectory']
     });
     if (result.canceled || !result.filePaths.length) return null;
@@ -1074,13 +923,14 @@ app.whenReady().then(() => {
 
   ipcMain.handle('llm-chat', async (_event, payload) => {
     const cfg = loadConfig();
-    const lang = ['ja', 'zh', 'en'].includes(payload.lang) ? payload.lang : cfg.activeLang || 'ja';
+    const lang = languages.includes(payload.lang) ? payload.lang : cfg.activeLang || 'ja';
     const profile = cfg.langProfiles[lang] || cfg.langProfiles.ja;
     const base = (payload.llmUrl || cfg.llmUrl || 'http://127.0.0.1:8088/v1').replace(/\/+$/, '');
     const model = payload.llmModel || cfg.llmModel || 'local-model';
     const apiKey = payload.llmApiKey || cfg.llmApiKey || 'llama';
     const persona = (payload.systemPrompt || profile.systemPrompt || '').trim();
-    const suffix = JSON_FORMAT_SUFFIX[lang] || JSON_FORMAT_SUFFIX.ja;
+    const suffix = lang === 'zh' && cfg.zhScript === 'zh-Hans'
+      ? '\n用自然简体中文口语回答，仅返回 JSON。expression 和 motion 各选一个。{"speech":"回复","subtitle":"","expression":"normal,smile,happy,wink,angry,sad,surprised,tsun,star,heart","motion":"none,wave,nod,tilt,happy,shy,stretch"}' : JSON_FORMAT_SUFFIX[lang];
 
     // Ultra-low-token long-term memory injection (~0-200 tokens max, zero extra API calls)
     const mem = loadMemory();
@@ -1090,6 +940,10 @@ app.whenReady().then(() => {
       const factLines = mem.facts.length > 0 ? mem.facts.map((f) => f.text).join(' / ') : '';
       if (lang === 'ja') {
         memBlock = `\n[${affText}]${factLines ? ` 記憶: ${factLines}` : ''}\n※重要な好みや事実を新たに知った時だけJSONに任意で "memory":"12字以内のメモ" を追加（普段は空文字）。`;
+      } else if (lang === 'ko') {
+        memBlock = `\n[${affText}] 기억: ${factLines}\n중요한 새 정보가 있을 때만 JSON의 memory에 12자 이내로 기록해.`;
+      } else if (lang === 'zh' && cfg.zhScript === 'zh-Hans') {
+        memBlock = `\n[${affText}] 记忆: ${factLines}\n仅在得知重要个人信息时在 JSON 中附带 "memory":"12字以内笔记"。`;
       } else if (lang === 'zh') {
         memBlock = `\n[${affText}]${factLines ? ` 記憶: ${factLines}` : ''}\n※僅在得知重要個人資訊時於JSON附帶 "memory":"12字內筆記"（平時留空）。`;
       } else {
@@ -1108,7 +962,7 @@ app.whenReady().then(() => {
 
     const cloud = isCloudLlmUrl(base);
     if (cloud && (!apiKey || apiKey === 'llama' || apiKey === 'ollama')) {
-      return { ok: false, error: 'クラウドAPIの API Key が未設定です。設定パネルに入力してください。' };
+      return { ok: false, error: tr('key') };
     }
 
     const reqBody = cloud
@@ -1149,7 +1003,7 @@ app.whenReady().then(() => {
       const data = await res.json();
       const raw = (data?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
       if (!raw) {
-        return { ok: false, error: 'LLM から空の応答が返されました' };
+        return { ok: false, error: tr('empty') };
       }
 
       let speech = raw;
@@ -1185,8 +1039,8 @@ app.whenReady().then(() => {
       return {
         ok: false,
         error: cloud
-          ? `クラウドLLM (${base}) に接続できません。URL・API Key・ネットワークを確認してください。(${err.message})`
-          : `ローカルLLM (${base}) に接続できません。LLM起動ボタンを押してください。(${err.message})`
+          ? tr('cloud') + ` · ${base} · ${err.message}`
+          : tr('local') + ` · ${base} · ${err.message}`
       };
     }
   });
@@ -1286,7 +1140,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('tts-speak', async (_event, payload) => {
     const cfg = loadConfig();
-    const activeLang = ['ja', 'zh', 'en'].includes(payload.textLang) ? payload.textLang : cfg.activeLang || 'ja';
+    const activeLang = languages.includes(payload.textLang) ? payload.textLang : cfg.activeLang || 'ja';
     const profile = cfg.langProfiles[activeLang] || cfg.langProfiles.ja;
     const base = (payload.ttsUrl || cfg.ttsUrl || 'http://127.0.0.1:9880').replace(/\/+$/, '');
     const body = {
@@ -1303,7 +1157,7 @@ app.whenReady().then(() => {
     };
 
     if (!body.ref_audio_path) {
-      return { ok: false, error: '参照音声 (ref_audio_path) が未設定です。設定パネルから選択してください。' };
+      return { ok: false, error: tr('ref') };
     }
 
     try {
@@ -1324,7 +1178,7 @@ app.whenReady().then(() => {
     } catch (err) {
       return {
         ok: false,
-        error: `GPT-SoVITS API (${base}) に接続できません。api_v2.py を起動してください。(${err.message})`
+        error: tr('api') + ` · ${base} · ${err.message}`
       };
     }
   });
@@ -1339,6 +1193,7 @@ app.on('will-quit', () => {
 });
 
 app.on('before-quit', () => {
+  flushBounds();
   if (ollamaChild) {
     stopLocalLlm();
   }

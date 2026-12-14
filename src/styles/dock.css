@@ -1,0 +1,37 @@
+#ui-root {
+  position:fixed; bottom:10px; inset-inline:10px; z-index:30;
+  display:flex; justify-content:center; pointer-events:none;
+}
+.ui-card, .ui-pill, #extras, #toast, #speech-bubble {
+  color:var(--text); background:var(--surface); border:1px solid var(--border);
+  box-shadow:var(--shadow); backdrop-filter:blur(var(--glass-blur));
+  transition:background-color .2s, border-color .2s, color .2s;
+}
+.ui-pill {
+  pointer-events:auto; position:relative; display:grid; grid-template-columns:repeat(7,minmax(0,1fr));
+  width:min(100%,406px); padding:16px 5px 5px; border-radius:22px; gap:2px;
+}
+.pill-btn {
+  border-radius:17px; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; gap:2px; padding:5px 0; background:transparent; border-color:transparent;
+  font-size:11.5px; white-space:nowrap;
+}
+.pill-btn.active svg {color:var(--focus)}
+#extras {position:absolute; bottom:calc(100% + 7px); right:0; display:flex; gap:6px; padding:8px; border-radius:18px}
+#extras .btn {min-width:34px}
+
+#extras {max-width:calc(100vw - 20px); align-items:center; flex-wrap:wrap}
+#extras #btn-game-mode {flex:1 0 100%; display:flex; align-items:center; justify-content:space-between; gap:8px}
+#btn-game-mode kbd {font:inherit; opacity:.8}
+
+#dock-handle {
+  position:absolute; top:0; left:50%; transform:translateX(-50%);
+  width:64px; height:16px; border:0; background:none; touch-action:none;
+}
+#dock-handle::before {
+  content:''; display:block; margin:auto; width:30px; height:4px;
+  background:var(--muted); opacity:.5; border-radius:4px;
+}
+#dock-handle:hover::before {background:var(--focus); opacity:1}
+#dock-handle, .ui-card > :first-child, .ui-card h3 {cursor:grab}
+#dock-handle:active {cursor:grabbing}

@@ -1,0 +1,39 @@
+* {box-sizing:border-box; margin:0; padding:0; user-select:none; scrollbar-width:thin; scrollbar-color:var(--accent) transparent}
+[hidden] {display:none !important}
+html, body, #app {
+  width:100%; height:100%; overflow:hidden; background:transparent;
+  font:13px/1.45 'Segoe UI','Microsoft YaHei UI','Yu Gothic UI','Malgun Gothic',sans-serif;
+  color:var(--text);
+}
+:lang(ja) body {font-family:'Yu Gothic UI',sans-serif}
+:lang(ko) body {font-family:'Malgun Gothic',sans-serif}
+svg, svg *, ::before, ::after {pointer-events:none}
+button, input, select, textarea {font:inherit; color:inherit; min-width:0; max-width:100%; accent-color:var(--primary)}
+button, select, input[type=range] {cursor:pointer}
+:focus-visible {outline:2px solid var(--focus); outline-offset:1px}
+.btn, #settings-nav button, .input, .textarea {
+  border:1px solid var(--border); background:var(--field); border-radius:12px;
+  padding:5px 9px; min-height:31px;
+  transition:background-color .18s, color .18s, border-color .18s, transform 80ms;
+}
+.btn, #settings-nav button {font-size:12px; font-weight:600; overflow-wrap:anywhere}
+.btn:hover:not(:disabled), #settings-nav button:hover {background:var(--secondary); border-color:var(--accent)}
+.btn:active:not(:disabled), #settings-nav button:active {transform:scale(.97)}
+.btn.active, #settings-nav button.active {background:var(--secondary); border-color:var(--accent); color:var(--heading)}
+.btn.primary, #outfits .active {background:var(--primary); border-color:transparent; color:white}
+.btn.primary:hover:not(:disabled), #outfits .active:hover:not(:disabled) {background:var(--hover); color:white}
+.btn:disabled {opacity:.6; cursor:default}
+.input, .textarea {flex:1; user-select:text}
+.textarea {resize:vertical; min-height:92px}
+.input::placeholder, .textarea::placeholder {color:var(--muted)}
+select option {color:var(--text); background:var(--secondary)}
+.row, .history-meta {display:flex; align-items:center; gap:6px; min-width:0}
+.wrap, .history-meta {flex-wrap:wrap}
+.label, .status-text, .history-meta {color:var(--muted); font-size:12px}
+.label {flex:0 0 88px; overflow-wrap:anywhere}
+.divider {height:1px; background:var(--border); margin:3px 0}
+.status-dot {width:7px; height:7px; background:var(--danger); border-radius:50%}
+.status-dot.online {background:#2bac85}
+.error-text {color:var(--danger); overflow-wrap:anywhere}
+.badge {padding:2px 6px; font-size:11px; background:var(--secondary); border-radius:12px}
+#btn-mic {display:grid; place-items:center}

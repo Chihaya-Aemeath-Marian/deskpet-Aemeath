@@ -113,7 +113,18 @@ export class SystemAudioBeatDetector {
     return sum / ((end - start + 1) * 255);
   }
 
+  private paused = false;
+  public pauseAnalysis(value: boolean) {
+    if (value === this.paused) return;
+    this.paused = value;
+    if (value) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    } else this.loop();
+  }
+
   private loop = (): void => {
+    if (this.paused) return;
     if (!this.running || !this.analyser || !this.freqData || !this.audioCtx) return;
     this.rafId = requestAnimationFrame(this.loop);
 

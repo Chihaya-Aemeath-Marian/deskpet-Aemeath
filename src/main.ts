@@ -1,5 +1,5 @@
 import './styles.css';
-import { PmxPetViewer } from './pet/PmxPetViewer';
+import { initControlDrag } from './ui/dock';
 import { TtsPlayer } from './pet/TtsClient';
 import { SystemAudioBeatDetector } from './pet/SystemAudioBeat';
 import type {
@@ -13,6 +13,18 @@ import type {
   PetConfig,
   ViewMode
 } from './types';
+
+import { languages as LANG_META, localize, t, type Key } from './i18n';
+import { lines } from './content/reactions';
+import { configStore } from './state/config-store';
+import { shell } from './ui/shell';
+import { controlsFor } from './ui/viewport';
+import { initPanels } from './ui/panels';
+import { settingsTabs } from './ui/settings';
+
+import { toast } from './ui/toast';
+import { outfitButtons } from './ui/outfits';
+import { hitTesting } from './ui/hit-test';
 
 const VALID_EXPRESSIONS = new Set<ExpressionId>([
   'normal',
@@ -42,7 +54,7 @@ const VALID_MOTIONS = new Set<MotionId>([
   'farewell'
 ]);
 
-const EXPRESSIONS: Array<{ id: ExpressionId; label: string }> = [
+const EXPRESSIONS: Array<{ id: ExpressionId; label: Key }> = [
   { id: 'normal', label: '通常' },
   { id: 'smile', label: '笑い' },
   { id: 'happy', label: 'にこり' },
@@ -55,7 +67,7 @@ const EXPRESSIONS: Array<{ id: ExpressionId; label: string }> = [
   { id: 'heart', label: 'はぁと' }
 ];
 
-const MOTIONS: Array<{ id: Exclude<MotionId, 'none'>; label: string }> = [
+const MOTIONS: Array<{ id: Exclude<MotionId, 'none'>; label: Key }> = [
   { id: 'pet', label: 'なでなで' },
   { id: 'wave', label: '手を振る' },
   { id: 'nod', label: 'うなずく' },
@@ -68,156 +80,30 @@ const MOTIONS: Array<{ id: Exclude<MotionId, 'none'>; label: string }> = [
   { id: 'swayDance', label: 'ゆらゆら' }
 ];
 
-const REACTION_LINES: Record<LanguageCode, { pet: string[]; face: string[]; body: string[] }> = {
-  ja: {
-    pet: [
-      'えへへ…くすぐったいよ～♪',
-      'わぁ…もっと撫でてくれてもいいんだよ？',
-      'ふふ、あなたの手、あったかいね～',
-      'ん～…なんだか安心するなぁ♪'
-    ],
-    face: [
-      'わっ、急につつかないでよ～！照れちゃうじゃない…',
-      'もう、ほっぺ触るなんてずるいよ～',
-      'えっ、顔に何かついてる？…べ、別に照れてないよ！'
-    ],
-    body: [
-      'きゃっ！？びっくりしたぁ、いきなり触らないでよ～',
-      'こらっ、どこ触ってるの！油断しないでね？',
-      'ふーん、構ってほしいの？ちゃんと話しかけてよね～'
-    ]
-  },
-  zh: {
-    pet: [
-      '欸嘿嘿…有點癢耶～',
-      '哇…再多摸一會兒也可以喔？',
-      '呼呼，你的手好溫暖喔～',
-      '嗯～…不知怎麼覺得好安心呢'
-    ],
-    face: [
-      '哇，不要突然戳我啦！會害羞的…',
-      '真是的，戳臉頰太犯規了啦～',
-      '欸，臉上有東西嗎？…才、才沒有害羞呢！'
-    ],
-    body: [
-      '呀！？嚇我一跳，不要突然碰人家啦～',
-      '喂，你在碰哪裡呀！別以為我不會生氣喔？',
-      '哼～想找我玩的話，要好好跟我說話才行喔～'
-    ]
-  },
-  en: {
-    pet: [
-      'Hehe, that tickles!',
-      'Aww, you can pet me a little longer if you want.',
-      'Your hand feels so warm.',
-      'Mmm, that makes me feel so safe.'
-    ],
-    face: [
-      'Hey, do not poke my cheek out of nowhere! That is embarrassing!',
-      'Poking my face like that is totally unfair.',
-      'Wait, is something on my face? I am not blushing!'
-    ],
-    body: [
-      'Eek! You startled me! Do not touch me so suddenly!',
-      'Hey, watch where your hands are going!',
-      'Oh, you want attention? Just talk to me properly!'
-    ]
-  }
-};
-
-const REMINDER_LINES: Record<LanguageCode, string[]> = {
-  ja: [
-    'ねえねえ、あなた！そろそろ少し目を休めて、お水でも飲もうよ～',
-    'ずっと画面を見っぱなしじゃない？ちょっと背伸びして休憩しよっ！',
-    'おつかれさま！無理しすぎると私が心配になっちゃうから、少し休んでね。'
-  ],
-  zh: [
-    '欸欸，該讓眼睛休息一下，順便喝口水囉～',
-    '一直盯著螢幕會累的喔？一起伸個懶腰休息一下吧！',
-    '辛苦啦！太勉強自己我會擔心的，先稍微休息一下吧。'
-  ],
-  en: [
-    'Hey! Time to rest your eyes and grab a sip of water!',
-    'You have been staring at the screen for a while. Let us stretch and take a short break!',
-    'Good job working so hard! Take a little rest so I do not worry about you.'
-  ]
-};
-
-const HOURLY_CHIME: Record<LanguageCode, (h: number) => string> = {
-  ja: (h) => `${h}時だよ！ちょうど区切りがいいし、少し休憩しようね～`,
-  zh: (h) => `現在 ${h} 點囉！剛好告一個段落，稍微休息一下吧～`,
-  en: (h) => `It is ${h} o'clock! A great time to take a quick breather!`
-};
-
-const FAREWELL_LINES: Record<LanguageCode, string> = {
-  ja: 'ちょっと充電するから、待てでね',
-  zh: '我先去充一下電喔，等我一下下～',
-  en: "I'm going to recharge for a bit, wait for me!"
-};
-
-const ENTER_LINES: Record<LanguageCode, string> = {
-  ja: 'やっほー！お待たせ、今日も一緒にいようね♪',
-  zh: '呀呼！久等啦，今天也要一起待著喔♪',
-  en: "Hey there! Thanks for waiting, let's hang out today!"
-};
-
-const OUTFIT_OUT_LINES: Record<LanguageCode, string> = {
-  ja: 'ちょっと着替えてくるね、すぐ戻るよ～♪',
-  zh: '我去換一下衣服喔，馬上回來～♪',
-  en: "I'll go change outfits real quick, be right back!"
-};
-
-const OUTFIT_IN_LINES: Record<LanguageCode, string> = {
-  ja: 'お待たせ！この衣装、どうかな？似合ってる？',
-  zh: '久等啦！這套衣服怎麼樣，適合我嗎？',
-  en: 'Ta-da! How do I look in this outfit?'
-};
-
-const LANG_META: Record<
-  LanguageCode,
-  { short: string; label: string; bcp47: string; placeholderAi: string; placeholderTts: string }
-> = {
-  ja: {
-    short: '日本語',
-    label: '日本語設定',
-    bcp47: 'ja-JP',
-    placeholderAi: 'エイメスに話しかける（Enterで送信）',
-    placeholderTts: '読み上げる日本語を入力（Enter）'
-  },
-  zh: {
-    short: '中国語',
-    label: '中国語設定',
-    bcp47: 'zh-TW',
-    placeholderAi: '中国語で話しかける（Enterで送信）',
-    placeholderTts: '読み上げる中国語を入力（Enter）'
-  },
-  en: {
-    short: '英語',
-    label: '英語設定',
-    bcp47: 'en-US',
-    placeholderAi: '英語で話しかける（Enterで送信）',
-    placeholderTts: '読み上げる英語を入力（Enter）'
-  }
-};
-
 function affectionLevel(val: number): number {
   return val >= 80 ? 5 : val >= 60 ? 4 : val >= 40 ? 3 : val >= 20 ? 2 : 1;
 }
 
 async function bootstrap() {
-  const canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
-  const bubbleEl = document.getElementById('speech-bubble') as HTMLDivElement;
+  const api = window.petAPI;
+  document.getElementById('pet-canvas')!.remove();
+  document.getElementById('speech-bubble')!.remove();
   const uiRoot = document.getElementById('ui-root') as HTMLDivElement;
 
   let vmdCount = 0;
-  const viewer = new PmxPetViewer(canvas, (vmdName) => {
-    const vmdStatusEl = document.getElementById('vmd-status');
-    if (vmdStatusEl) {
-      vmdStatusEl.textContent = vmdName ? `再生中: ${vmdName}` : `VMD ${vmdCount}件`;
-    }
-  });
-  const ttsPlayer = new TtsPlayer((frame) => viewer.setLipSync(frame));
-  let config: PetConfig = await window.petAPI.loadConfig();
+  let expression:ExpressionId = 'normal';
+  function setExpression(value:ExpressionId) {
+    expression = value;
+    api.stage({type:'setExpression',args:[value]});
+  }
+  let finishLoad: ((error?:string)=>void) | undefined;
+  let bubbleUntil = 0;
+  function showBubble(text:string,duration=4000) {
+    bubbleUntil = Date.now()+duration;
+    api.stage({type:'bubble',text,duration});
+  }
+  const ttsPlayer = new TtsPlayer((frame) => api.stage({type:'setLipSync',args:[frame]}));
+  const config: PetConfig = await window.petAPI.loadConfig();
   let memoryState: MemoryState = await window.petAPI.memoryLoad();
 
   const calcReadingDurationMs = (text: string, lang: LanguageCode = config.activeLang || 'ja'): number => {
@@ -228,259 +114,19 @@ async function bootstrap() {
     return Math.max(3500, Math.min(22000, Math.round(ms)));
   };
 
-  let bubbleTimer: number | null = null;
-  const showBubble = (text: string, durationMs?: number) => {
-    const ms = durationMs ?? calcReadingDurationMs(text);
-    bubbleEl.textContent = text;
-    bubbleEl.classList.remove('hidden');
-    if (bubbleTimer) window.clearTimeout(bubbleTimer);
-    bubbleTimer = window.setTimeout(() => {
-      bubbleEl.classList.add('hidden');
-    }, ms);
-  };
+  const save = configStore(config);
 
-  uiRoot.innerHTML = `
-    <div id="panel-talk" class="ui-card">
-      <div class="row wrap">
-        <span id="llm-dot" class="status-dot"></span>
-        <span id="llm-status" class="status-text">LLM</span>
-        <span id="tts-dot" class="status-dot" style="margin-left:4px;"></span>
-        <span id="tts-status" class="status-text">TTS</span>
-        <span id="affection-badge" class="badge" style="margin-left:4px;" title="好感度">♥ Lv.1</span>
-        <button id="btn-lang-quick" class="btn" style="margin-left:auto;" title="会話・音声言語を切替">日本語</button>
-        <select id="voice-quick-select" class="input" style="flex:0 1 auto;max-width:118px;padding:4px 6px;font-size:11px;" title="使用する音声プリセットを切替"></select>
-        <button id="btn-mode-toggle" class="btn active">AI会話</button>
-        <button id="btn-toggle-llm" class="btn">LLM起動</button>
-        <button id="btn-clear-chat" class="btn" title="短期会話記憶をリセット">記憶消去</button>
-        <button id="btn-start-api" class="btn">TTS起動</button>
-      </div>
-      <div class="row">
-        <button id="btn-mic" class="btn" title="マイク音声入力">🎤</button>
-        <input id="talk-input" class="input" type="text" placeholder="エイメスに話しかける（Enterで送信）" />
-        <button id="btn-speak" class="btn primary">送信</button>
-      </div>
-      <div id="talk-error" class="error-text" style="display:none;"></div>
-    </div>
+  uiRoot.innerHTML = shell;
+  document.documentElement.dataset.theme = config.theme;
+  localize(config.uiLang);
+  const currentPage = settingsTabs();
+  const recheck = hitTesting();
+  const controls = controlsFor(config,save);
+  initControlDrag(api.redock);
+  initPanels(recheck, () => void save({gameMode:!config.gameMode}, false));
+  if (config.readOnly) toast(t('保存失敗'));
 
-    <div id="panel-expr" class="ui-card hidden">
-      <div id="expr-list" class="row wrap"></div>
-      <div class="divider"></div>
-      <div id="motion-list" class="row wrap"></div>
-      <div class="divider"></div>
-      <div class="row wrap">
-        <span class="label" style="min-width:34px;">衣装</span>
-        <select id="outfit-quick-select" class="input" style="max-width:120px;padding:4px 6px;font-size:11.5px;"></select>
-        <button id="btn-auto-behavior" class="btn active">自律動作 ON</button>
-        <button id="btn-beat-react" class="btn">音反応 OFF</button>
-        <button id="btn-vmd-random" class="btn">VMDランダム</button>
-        <button id="btn-vmd-stop" class="btn">VMD停止</button>
-        <span id="vmd-status" class="status-text" style="margin-left:auto;">VMD 0件</span>
-      </div>
-    </div>
-
-    <div id="panel-history" class="ui-card hidden">
-      <div class="row wrap">
-        <button id="subtab-hist" class="btn active">会話履歴</button>
-        <button id="subtab-mem" class="btn">長期記憶</button>
-        <span id="audio-cache-size" class="status-text" style="margin-left:auto;">音声 0MB</span>
-      </div>
-      <div id="view-hist">
-        <div class="row wrap" style="margin-bottom:6px;">
-          <input id="history-search" class="input" type="text" placeholder="履歴を検索…" />
-          <span id="history-count" class="status-text">0件</span>
-          <button id="btn-audio-clean" class="btn" title="音声キャッシュのみ消去（テキスト履歴は残ります）">音声整理</button>
-          <button id="btn-history-clear" class="btn">全消去</button>
-        </div>
-        <div id="history-list" class="history-list"></div>
-      </div>
-      <div id="view-mem" style="display:none;">
-        <div class="row wrap" style="margin-bottom:6px;">
-          <span id="mem-affection-text" class="status-text">好感度 Lv.1 (10/100)</span>
-          <button id="btn-mem-toggle" class="btn active" style="margin-left:auto;">長期記憶 ON</button>
-        </div>
-        <div class="row" style="margin-bottom:6px;">
-          <input id="mem-add-input" class="input" type="text" placeholder="覚えさせたい事を手動追加（例：好物：ラーメン）" />
-          <button id="btn-mem-add" class="btn primary">追加</button>
-        </div>
-        <div id="mem-list" class="history-list"></div>
-      </div>
-    </div>
-
-    <div id="panel-settings" class="ui-card hidden">
-      <div class="row">
-        <span class="label">ウィンドウ</span>
-        <input id="cfg-scale" type="range" min="60" max="180" step="5" value="100" style="flex:1;" />
-        <span id="cfg-scale-val" class="status-text" style="min-width:38px;text-align:right;">100%</span>
-      </div>
-      <div class="row">
-        <span class="label">サイズ</span>
-        <button class="btn size-preset" data-scale="75">小</button>
-        <button class="btn size-preset" data-scale="100">中</button>
-        <button class="btn size-preset" data-scale="130">大</button>
-        <button class="btn size-preset" data-scale="160">特大</button>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="row">
-        <span class="label">衣装管理</span>
-        <select id="cfg-outfit-select" class="input"></select>
-        <button id="btn-outfit-add" class="btn">新規</button>
-        <button id="btn-outfit-del" class="btn">削除</button>
-      </div>
-      <div class="row">
-        <span class="label">衣装名</span>
-        <input id="cfg-outfit-name" class="input" type="text" placeholder="例：制服 / 戦闘服" />
-      </div>
-      <div class="row">
-        <span class="label">PMXモデル</span>
-        <input id="cfg-pmx" class="input" type="text" readonly />
-        <button id="btn-pick-pmx" class="btn">選択</button>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="row">
-        <span class="label">明るさ</span>
-        <input id="cfg-light-bright" type="range" min="0.6" max="1.6" step="0.05" value="1.0" style="flex:1;" />
-        <span id="cfg-light-bright-val" class="status-text" style="min-width:34px;text-align:right;">1.0</span>
-      </div>
-      <div class="row">
-        <span class="label">色温度</span>
-        <input id="cfg-light-warm" type="range" min="-1" max="1" step="0.1" value="0" style="flex:1;" />
-        <span id="cfg-light-warm-val" class="status-text" style="min-width:34px;text-align:right;">0.0</span>
-      </div>
-      <div class="row">
-        <span class="label">リム光</span>
-        <input id="cfg-light-rim" type="range" min="0" max="2" step="0.1" value="1.0" style="flex:1;" />
-        <span id="cfg-light-rim-val" class="status-text" style="min-width:34px;text-align:right;">1.0</span>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="row">
-        <span class="label">言語設定</span>
-        <button class="btn lang-tab" data-lang="ja">日本語設定</button>
-        <button class="btn lang-tab" data-lang="zh">中国語設定</button>
-        <button class="btn lang-tab" data-lang="en">英語設定</button>
-      </div>
-      <div class="row">
-        <span class="label">音声選択</span>
-        <select id="cfg-voice-select" class="input"></select>
-        <button id="btn-voice-add" class="btn">新規</button>
-        <button id="btn-voice-del" class="btn">削除</button>
-      </div>
-      <div class="row">
-        <span class="label">音声名</span>
-        <input id="cfg-voice-name" class="input" type="text" placeholder="プリセット名（例：エイメス / JVNV F1）" />
-      </div>
-      <div class="row">
-        <span class="label">参照音声</span>
-        <input id="cfg-ref" class="input" type="text" placeholder="この音声の参照ファイル (.wav) を選択" />
-        <button id="btn-pick-ref" class="btn">選択</button>
-      </div>
-      <div class="row">
-        <span class="label">参照文</span>
-        <input id="cfg-prompt" class="input" type="text" placeholder="参照音声のセリフ（任意）" />
-      </div>
-      <div class="row" style="align-items:flex-start;">
-        <span class="label" style="padding-top:4px;">性格・口調</span>
-        <textarea id="cfg-sysprompt" class="textarea" placeholder="例：明るく甘えん坊で、語尾に「〜だよ」を使う。一人称は「私」。"></textarea>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="row">
-        <span class="label">LLM設定</span>
-        <select id="cfg-llm-select" class="input"></select>
-        <button id="btn-llm-add" class="btn">新規</button>
-        <button id="btn-llm-del" class="btn">削除</button>
-      </div>
-      <div class="row">
-        <span class="label">設定名</span>
-        <input id="cfg-llm-name" class="input" type="text" placeholder="例：Gemini / サブPC" />
-      </div>
-      <div class="row">
-        <span class="label">LLM URL</span>
-        <input id="cfg-llm-url" class="input" type="text" placeholder="https://generativelanguage.googleapis.com/v1beta/openai" />
-      </div>
-      <div class="row">
-        <span class="label">LLMモデル</span>
-        <input id="cfg-llm-model" class="input" type="text" placeholder="gemini-3.5-flash-lite" />
-      </div>
-      <div class="row">
-        <span class="label">API Key</span>
-        <input id="cfg-llm-key" class="input" type="password" placeholder="クラウドAPI利用時に入力（ローカルは不要）" />
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="row">
-        <span class="label">VMDフォルダ</span>
-        <input id="cfg-vmd-dir" class="input" type="text" readonly placeholder="VMDモーションフォルダを選択" />
-        <button id="btn-pick-vmd" class="btn">選択</button>
-      </div>
-      <div class="row">
-        <span class="label">TTS URL</span>
-        <input id="cfg-url" class="input" type="text" />
-      </div>
-      <div class="row">
-        <span class="label">声かけ</span>
-        <select id="cfg-reminder" class="input" style="max-width:120px;">
-          <option value="0">OFF</option>
-          <option value="30">30分ごと</option>
-          <option value="60">60分ごと</option>
-          <option value="-1">毎時0分(時報)</option>
-        </select>
-        <span class="status-text" style="margin-left:auto;font-size:10.5px;">Alt+Shift+A / H / G</span>
-      </div>
-      <div class="row">
-        <span class="label">音声保持</span>
-        <select id="cfg-cache-days" class="input" style="max-width:95px;">
-          <option value="3">3日</option>
-          <option value="7">7日</option>
-          <option value="14">14日</option>
-          <option value="30">30日</option>
-          <option value="0">無制限</option>
-        </select>
-        <span class="label" style="min-width:56px;">上限(MB)</span>
-        <input id="cfg-cache-mb" class="input" type="number" min="20" max="5000" step="20" style="max-width:80px;" />
-      </div>
-      <div class="row">
-        <button id="btn-save-cfg" class="btn primary">保存</button>
-        <button id="btn-reload-model" class="btn">モデル再読込</button>
-      </div>
-    </div>
-
-    <div id="pill-bar" class="ui-pill">
-      <button id="tab-talk" class="btn pill-btn active">話す</button>
-      <button id="tab-expr" class="btn pill-btn">表情</button>
-      <button id="tab-history" class="btn pill-btn">履歴</button>
-      <button id="btn-view" class="btn pill-btn">全身</button>
-      <button id="btn-size-down" class="btn pill-btn" title="ウィンドウ縮小">－</button>
-      <button id="btn-size-up" class="btn pill-btn" title="ウィンドウ拡大">＋</button>
-      <button id="btn-game-mode" class="btn pill-btn" title="ゲームモード（クリック透過・Alt+Shift+G で解除）">🎮</button>
-      <button id="tab-settings" class="btn pill-btn">設定</button>
-      <button id="btn-hide-ui" class="btn pill-btn" title="パネルを隠す（Alt+Shift+Aで再表示）">✕</button>
-    </div>
-  `;
-
-  // Panel refs
-  const panelTalk = document.getElementById('panel-talk') as HTMLDivElement;
-  const panelExpr = document.getElementById('panel-expr') as HTMLDivElement;
-  const panelHistory = document.getElementById('panel-history') as HTMLDivElement;
-  const panelSettings = document.getElementById('panel-settings') as HTMLDivElement;
-  const pillBar = document.getElementById('pill-bar') as HTMLDivElement;
-
-  const tabTalk = document.getElementById('tab-talk') as HTMLButtonElement;
-  const tabExpr = document.getElementById('tab-expr') as HTMLButtonElement;
-  const tabHistory = document.getElementById('tab-history') as HTMLButtonElement;
-  const tabSettings = document.getElementById('tab-settings') as HTMLButtonElement;
   const btnView = document.getElementById('btn-view') as HTMLButtonElement;
-  const btnSizeDown = document.getElementById('btn-size-down') as HTMLButtonElement;
-  const btnSizeUp = document.getElementById('btn-size-up') as HTMLButtonElement;
-  const btnGameMode = document.getElementById('btn-game-mode') as HTMLButtonElement;
-  const btnHideUi = document.getElementById('btn-hide-ui') as HTMLButtonElement;
 
   // Talk refs
   const llmDot = document.getElementById('llm-dot') as HTMLSpanElement;
@@ -497,12 +143,11 @@ async function bootstrap() {
   const btnMic = document.getElementById('btn-mic') as HTMLButtonElement;
   const talkInput = document.getElementById('talk-input') as HTMLInputElement;
   const btnSpeak = document.getElementById('btn-speak') as HTMLButtonElement;
-  const talkError = document.getElementById('talk-error') as HTMLDivElement;
 
   // Expr & Motion refs
   const exprList = document.getElementById('expr-list') as HTMLDivElement;
   const motionList = document.getElementById('motion-list') as HTMLDivElement;
-  const outfitQuickSelect = document.getElementById('outfit-quick-select') as HTMLSelectElement;
+
   const btnAutoBehavior = document.getElementById('btn-auto-behavior') as HTMLButtonElement;
   const btnBeatReact = document.getElementById('btn-beat-react') as HTMLButtonElement;
   const btnVmdRandom = document.getElementById('btn-vmd-random') as HTMLButtonElement;
@@ -527,8 +172,6 @@ async function bootstrap() {
   const memListEl = document.getElementById('mem-list') as HTMLDivElement;
 
   // Settings refs
-  const cfgScale = document.getElementById('cfg-scale') as HTMLInputElement;
-  const cfgScaleVal = document.getElementById('cfg-scale-val') as HTMLSpanElement;
   const cfgOutfitSelect = document.getElementById('cfg-outfit-select') as HTMLSelectElement;
   const btnOutfitAdd = document.getElementById('btn-outfit-add') as HTMLButtonElement;
   const btnOutfitDel = document.getElementById('btn-outfit-del') as HTMLButtonElement;
@@ -565,91 +208,24 @@ async function bootstrap() {
   const btnSaveCfg = document.getElementById('btn-save-cfg') as HTMLButtonElement;
   const btnReloadModel = document.getElementById('btn-reload-model') as HTMLButtonElement;
 
-  let activeTab: 'talk' | 'expr' | 'history' | 'settings' | 'none' = 'talk';
-  let uiVisible = !config.gameMode;
-  let gameMode = Boolean(config.gameMode);
   let editingLang: LanguageCode = config.activeLang || 'ja';
 
-  const draftProfiles = {
-    ja: { ...config.langProfiles.ja, voices: config.langProfiles.ja.voices.map((v) => ({ ...v })) },
-    zh: { ...config.langProfiles.zh, voices: config.langProfiles.zh.voices.map((v) => ({ ...v })) },
-    en: { ...config.langProfiles.en, voices: config.langProfiles.en.voices.map((v) => ({ ...v })) }
-  };
+  const draftProfiles = structuredClone(config.langProfiles);
   let draftOutfits = config.outfits.map((o) => ({ ...o }));
   let editingOutfitId = config.activeOutfitId || draftOutfits[0]?.id || 'uniform';
   let draftLlmProfiles = config.llmProfiles.map((p) => ({ ...p }));
   let editingLlmId = config.activeLlmId || draftLlmProfiles[0]?.id || 'gemini';
 
-  const syncTabs = () => {
-    panelTalk.classList.toggle('hidden', !uiVisible || activeTab !== 'talk');
-    panelExpr.classList.toggle('hidden', !uiVisible || activeTab !== 'expr');
-    panelHistory.classList.toggle('hidden', !uiVisible || activeTab !== 'history');
-    panelSettings.classList.toggle('hidden', !uiVisible || activeTab !== 'settings');
-    pillBar.style.display = uiVisible ? 'flex' : 'none';
-
-    tabTalk.classList.toggle('active', activeTab === 'talk');
-    tabExpr.classList.toggle('active', activeTab === 'expr');
-    tabHistory.classList.toggle('active', activeTab === 'history');
-    tabSettings.classList.toggle('active', activeTab === 'settings');
-    btnGameMode.classList.toggle('active', gameMode);
-  };
-
-  const toggleTab = (tab: 'talk' | 'expr' | 'history' | 'settings') => {
-    activeTab = activeTab === tab ? 'none' : tab;
-    syncTabs();
-  };
-
-  tabTalk.addEventListener('click', () => toggleTab('talk'));
-  tabExpr.addEventListener('click', () => toggleTab('expr'));
-  tabHistory.addEventListener('click', () => toggleTab('history'));
-  tabSettings.addEventListener('click', () => toggleTab('settings'));
-  btnGameMode.addEventListener('click', () => {
-    void window.petAPI.setGameMode(!gameMode);
-  });
-
-  btnHideUi.addEventListener('click', () => {
-    uiVisible = false;
-    syncTabs();
-    showBubble('パネルを隠しました（Alt+Shift+A またはタスクトレイで再表示）', 3000);
-  });
-
-  window.petAPI.onGameModeChanged((enabled) => {
-    gameMode = enabled;
-    config.gameMode = enabled;
-    if (enabled) {
-      uiVisible = false;
-      syncTabs();
-      showBubble('ゲームモード ON（クリック透過・Alt+Shift+G またはトレイで解除）', 3400);
-    } else {
-      uiVisible = true;
-      syncTabs();
-      showBubble('ゲームモード OFF（通常操作に戻りました）', 2400);
-    }
-  });
-
-  window.petAPI.onToggleUI(() => {
-    uiVisible = !uiVisible;
-    if (uiVisible && activeTab === 'none') activeTab = 'talk';
-    syncTabs();
-  });
-
-  window.petAPI.onFocusChat(() => {
-    uiVisible = true;
-    activeTab = 'talk';
-    syncTabs();
-    talkInput.focus();
-  });
-
   // Expression buttons
   const renderExprButtons = () => {
     exprList.innerHTML = '';
-    const current = viewer.getExpression();
+    const current = expression;
     for (const item of EXPRESSIONS) {
       const btn = document.createElement('button');
       btn.className = `btn${current === item.id ? ' active' : ''}`;
-      btn.textContent = item.label;
+      btn.textContent = t(item.label);
       btn.addEventListener('click', () => {
-        viewer.setExpression(item.id);
+        setExpression(item.id);
         renderExprButtons();
       });
       exprList.appendChild(btn);
@@ -665,6 +241,7 @@ async function bootstrap() {
     if (reactionTtsBusy) return;
     reactionTtsBusy = true;
     try {
+      cacheKey += '-' + config.zhScript;
       const fileName = `${cacheKey}.wav`;
       const cached = await window.petAPI.audioCacheRead(fileName);
       if (cached.ok && cached.audioBase64) {
@@ -700,14 +277,14 @@ async function bootstrap() {
     durationMs = 3000
   ) => {
     const lang: LanguageCode = config.activeLang || 'ja';
-    const pool = REACTION_LINES[lang]?.[kind] || REACTION_LINES.ja[kind];
+    const pool = lines(config,lang).REACTION_LINES[kind];
     const idx = Math.floor(Math.random() * pool.length);
     const line = pool[idx];
 
-    const prevExpr = viewer.getExpression();
-    viewer.setExpression(expr);
+    const prevExpr = expression;
+    setExpression(expr);
     renderExprButtons();
-    viewer.playMotion(motion);
+    api.stage({type:'playMotion',args:[motion]});
     const readMs = Math.max(durationMs, calcReadingDurationMs(line, lang));
     showBubble(line, readMs);
 
@@ -717,8 +294,8 @@ async function bootstrap() {
 
     if (reactionRestoreTimer) window.clearTimeout(reactionRestoreTimer);
     reactionRestoreTimer = window.setTimeout(() => {
-      if (viewer.getExpression() === expr && prevExpr !== expr) {
-        viewer.setExpression(prevExpr);
+      if (expression === expr && prevExpr !== expr) {
+        setExpression(prevExpr);
         renderExprButtons();
       }
     }, durationMs);
@@ -742,10 +319,11 @@ async function bootstrap() {
   for (const m of MOTIONS) {
     const btn = document.createElement('button');
     btn.className = 'btn';
-    btn.textContent = m.label;
+    btn.dataset.text = m.label;
+    btn.textContent = t(m.label);
     btn.addEventListener('click', () => {
       if (m.id === 'pet') triggerHeadPet();
-      else viewer.playMotion(m.id);
+      else api.stage({type:'playMotion',args:[m.id]});
     });
     motionList.appendChild(btn);
   }
@@ -758,14 +336,13 @@ async function bootstrap() {
 
     const lang: LanguageCode = config.activeLang || 'ja';
     const profile = config.langProfiles[lang] || config.langProfiles.ja;
-    const farewellText = FAREWELL_LINES[lang] || FAREWELL_LINES.ja;
+    const farewellText = lines(config, lang).FAREWELL_LINES;
     const voiceId = (profile?.activeVoiceId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
-    const cacheId = `farewell-${lang}-${voiceId}`;
+    const cacheId = `farewell-${lang}-${voiceId}-${config.zhScript}`;
 
-    uiVisible = false;
-    syncTabs();
-    viewer.setExpression('smile');
-    viewer.playMotion('farewell');
+    uiRoot.hidden = true;
+    setExpression('smile');
+    api.stage({type:'playMotion',args:['farewell']});
     showBubble(farewellText, 6000);
 
     try {
@@ -794,7 +371,7 @@ async function bootstrap() {
       await new Promise((r) => window.setTimeout(r, 1800));
     }
 
-    canvas.classList.add('leaving');
+    api.stage({type:'leave'});
     await new Promise((r) => window.setTimeout(r, 700));
     window.petAPI.farewellDone();
   });
@@ -802,22 +379,25 @@ async function bootstrap() {
   // Autonomous behavior, PC system audio beat detector, and VMD library
   let autoBehaviorOn = config.autoBehavior !== false;
   const syncAutoBtn = () => {
-    btnAutoBehavior.textContent = autoBehaviorOn ? '自律動作 ON' : '自律動作 OFF';
+    btnAutoBehavior.textContent = autoBehaviorOn ? t('自律動作 ON') : t('自律動作 OFF');
     btnAutoBehavior.classList.toggle('active', autoBehaviorOn);
-    viewer.setAutoBehavior(autoBehaviorOn);
+    api.stage({type:'setAutoBehavior',args:[autoBehaviorOn]});
   };
   syncAutoBtn();
 
   btnAutoBehavior.addEventListener('click', async () => {
     autoBehaviorOn = !autoBehaviorOn;
     syncAutoBtn();
-    config = await window.petAPI.saveConfig({ autoBehavior: autoBehaviorOn });
+    if (!await save({ autoBehavior: autoBehaviorOn })) {
+      autoBehaviorOn = config.autoBehavior;
+      syncAutoBtn();
+    }
   });
 
   const beatDetector = new SystemAudioBeatDetector(
-    (frame) => viewer.setMusicReaction(frame.beat, frame.energy, frame.beatSide),
+    (frame) => api.stage({type:'setMusicReaction',args:[frame.beat, frame.energy, frame.beatSide]}),
     (active) => {
-      btnBeatReact.textContent = active ? '音反応 ON' : '音反応 OFF';
+      btnBeatReact.textContent = active ? t('音反応 ON') : t('音反応 OFF');
       btnBeatReact.classList.toggle('active', active);
     }
   );
@@ -825,151 +405,144 @@ async function bootstrap() {
   btnBeatReact.addEventListener('click', async () => {
     if (beatDetector.isRunning()) {
       beatDetector.stop();
-      showBubble('システム音反応をオフにしました', 1800);
+      toast(t('音反応 OFF'));
     } else {
       const res = await beatDetector.start();
-      if (!res.ok) showBubble(res.error || '音反応を開始できませんでした', 3500);
-      else showBubble('PCの音楽に合わせて揺れるよ～♪', 2400);
+      if (!res.ok) { console.error(res.error); toast(t('音反応を開始できませんでした')); }
+      else toast(t('音反応 ON'));
     }
   });
 
   const refreshVmdLibrary = async (dirPath?: string) => {
     const list = await window.petAPI.listVmdFiles(dirPath || config.vmdDir);
     vmdCount = list.length;
-    viewer.setVmdLibrary(list);
-    vmdStatus.textContent = `VMD ${vmdCount}件`;
+    api.stage({type:'setVmdLibrary',args:[list]});
+    vmdStatus.textContent = `VMD ${vmdCount}`;
   };
 
   btnVmdRandom.addEventListener('click', async () => {
     if (vmdCount === 0) {
-      showBubble('設定からVMDフォルダを選択するか、motionsフォルダに.vmdを入れてください', 3500);
+      toast(t('VMD未設定'));
       return;
     }
-    const name = await viewer.playRandomVmd(18);
-    if (name) showBubble(`VMD再生: ${name}`, 2500);
+    api.stage({type:'playRandomVmd',args:[18]});
   });
 
   btnVmdStop.addEventListener('click', () => {
-    viewer.stopVmd();
-    showBubble('VMD再生を停止しました', 1800);
+    api.stage({type:'stopVmd',args:[]});
+    toast(t('VMD停止'));
   });
 
   // View mode & window size
   let viewMode: ViewMode = config.viewMode || 'full';
   const syncViewBtn = () => {
-    btnView.textContent = viewMode === 'full' ? '全身' : 'バスト';
-    viewer.setViewMode(viewMode);
+    btnView.title = t('視点') + ' · ' + t(viewMode === 'full' ? '全身' : 'バスト');
+    btnView.setAttribute('aria-label', btnView.title);
+    btnView.classList.toggle('active', viewMode === 'bust');
+    api.stage({type:'setViewMode',args:[viewMode]});
   };
   btnView.addEventListener('click', async () => {
     viewMode = viewMode === 'full' ? 'bust' : 'full';
     syncViewBtn();
-    config = await window.petAPI.saveConfig({ viewMode });
+    if (!await save({ viewMode })) {
+      viewMode = config.viewMode;
+      syncViewBtn();
+    }
   });
 
-  const BASE_W = 420;
-  const BASE_H = 620;
-  let currentScalePct = Math.round(((config.windowWidth || BASE_W) / BASE_W) * 100);
-  currentScalePct = Math.max(60, Math.min(180, currentScalePct));
-
-  const applyWindowScale = async (pct: number) => {
-    currentScalePct = Math.max(60, Math.min(180, Math.round(pct)));
-    cfgScale.value = String(currentScalePct);
-    cfgScaleVal.textContent = `${currentScalePct}%`;
-    const nextW = Math.round((BASE_W * currentScalePct) / 100);
-    const nextH = Math.round((BASE_H * currentScalePct) / 100);
-    config = await window.petAPI.setWindowSize(nextW, nextH);
-  };
-
-  cfgScale.value = String(currentScalePct);
-  cfgScaleVal.textContent = `${currentScalePct}%`;
-  cfgScale.addEventListener('input', () => applyWindowScale(Number(cfgScale.value)));
-  btnSizeDown.addEventListener('click', () => applyWindowScale(currentScalePct - 10));
-  btnSizeUp.addEventListener('click', () => applyWindowScale(currentScalePct + 10));
-  document.querySelectorAll<HTMLButtonElement>('.size-preset').forEach((btn) => {
-    btn.addEventListener('click', () => applyWindowScale(Number(btn.dataset.scale || 100)));
-  });
-
-  // Helper: wait for N ms + 2 animation frames so GPU textures/shaders finish uploading before reveal
-  const waitRendered = async (delayMs: number) => {
-    await new Promise((r) => window.setTimeout(r, delayMs));
-    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  };
-
-  // Outfit / Model switcher with seamless walk-out -> hidden load -> settle delay -> walk-in!
   let outfitSwitching = false;
 
-  const loadCurrentModel = async (mode: 'startup' | 'outfit' | 'silent' = 'silent') => {
-    if (!config.pmxPath || outfitSwitching) return;
+  const saveOutfit = document.querySelector<HTMLButtonElement>('#save-outfit')!;
+  let pending = '';
+  function renderQuickOutfits() {
+    outfitButtons(config, pending, id => {
+      const item = config.outfits.find(o => o.id === id);
+      if (item) void loadCurrentModel('outfit',item);
+    });
+  }
+  const loadCurrentModel = async (
+    mode: 'startup' | 'outfit' | 'silent' = 'silent',
+    target = config.outfits.find(o => o.id === config.activeOutfitId),
+    edit = false
+  ) => {
+    if (outfitSwitching) return;
+    const path = target?.pmxPath || (mode === 'startup' ? config.pmxPath : '');
+    if (!target || !path) { toast(t('モデル読込失敗')); return; }
+    const previousExpression = expression;
+    const snapshot = edit ? structuredClone(draftOutfits) : undefined;
     outfitSwitching = true;
+    pending = target.id;
+    for (const control of [saveOutfit,btnOutfitAdd,btnOutfitDel,cfgOutfitSelect,cfgOutfitName,btnPickPmx,btnReloadModel]) {
+      control.disabled = true;
+    }
+    renderQuickOutfits();
 
     const lang: LanguageCode = config.activeLang || 'ja';
     const voiceId = (config.langProfiles[lang]?.activeVoiceId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
 
     try {
       if (mode === 'outfit') {
-        // 1. Announce outfit change with synced voice & walk off-screen
-        const outLine = OUTFIT_OUT_LINES[lang] || OUTFIT_OUT_LINES.ja;
-        viewer.setExpression('smile');
-        viewer.playMotion('walk');
+        // Keep the old model on stage while preparing its replacement.
+        const outLine = lines(config, lang).OUTFIT_OUT_LINES;
+        setExpression('smile');
+        api.stage({type:'playMotion',args:['walk']});
         showBubble(outLine, 2600);
         speakReactionLine(`outfit-out-${lang}-${voiceId}`, outLine, lang);
-        await new Promise((r) => window.setTimeout(r, 320));
-        canvas.classList.add('walk-out');
-        await new Promise((r) => window.setTimeout(r, 680));
-      } else if (mode === 'startup') {
-        canvas.classList.add('offscreen');
       }
-
-      // 2. Load new PMX silently while off-screen (never show loading process!)
-      await viewer.loadPmx(config.pmxPath);
-      viewer.setLighting(config.lighting);
+      await new Promise<void>((resolve,reject)=>{
+        finishLoad = error => error ? reject(new Error(error)) : resolve();
+        api.stage({type:'load',path});
+      });
+      if (edit || target.id !== config.activeOutfitId) {
+        const ok = await save(edit ? {outfits: snapshot, activeOutfitId: target.id} : {activeOutfitId: target.id});
+        if (!ok) throw new Error(t('保存失敗'));
+      }
+      api.stage({type:'setLighting',args:[config.lighting]});
       syncViewBtn();
 
-      // 3. Entrance settle delay so textures & shaders are 100% ready before stepping into view
-      await waitRendered(mode === 'startup' ? 420 : 480);
-
-      // 4. Walk smoothly into view!
-      canvas.classList.remove('walk-out');
-      canvas.classList.add('offscreen');
-      void canvas.offsetWidth; // force reflow before smooth walk-in transition
-      viewer.playMotion('walk');
-      canvas.classList.remove('offscreen');
-
-      await new Promise((r) => window.setTimeout(r, 700));
+      api.stage({type:'commit'});
 
       if (mode === 'outfit') {
-        const inLine = OUTFIT_IN_LINES[lang] || OUTFIT_IN_LINES.ja;
-        viewer.setExpression('happy');
+        const inLine = lines(config, lang).OUTFIT_IN_LINES;
+        setExpression('happy');
         renderExprButtons();
-        viewer.playMotion('wave');
+        api.stage({type:'playMotion',args:['wave']});
         showBubble(inLine, 3800);
         speakReactionLine(`outfit-in-${lang}-${voiceId}`, inLine, lang);
         window.setTimeout(() => {
-          if (viewer.getExpression() === 'happy') {
-            viewer.setExpression('normal');
+          if (expression === 'happy') {
+            setExpression('normal');
             renderExprButtons();
           }
         }, 3600);
       } else if (mode === 'startup') {
-        const enterLine = ENTER_LINES[lang] || ENTER_LINES.ja;
-        viewer.setExpression('smile');
+        const enterLine = lines(config, lang).ENTER_LINES;
+        setExpression('smile');
         renderExprButtons();
-        viewer.playMotion('wave');
+        api.stage({type:'playMotion',args:['wave']});
         showBubble(enterLine, 3800);
         speakReactionLine(`enter-${lang}-${voiceId}`, enterLine, lang);
         window.setTimeout(() => {
-          if (viewer.getExpression() === 'smile') {
-            viewer.setExpression('normal');
+          if (expression === 'smile') {
+            setExpression('normal');
             renderExprButtons();
           }
         }, 3600);
       }
     } catch (err) {
       console.error(err);
-      canvas.classList.remove('offscreen', 'walk-out');
-      showBubble(`モデル読み込み失敗：${String(err)}`, 6000);
+      api.stage({type:'rollback'});
+      setExpression(previousExpression);
+      toast(t('モデル読込失敗') + ' · ' + String(err));
     } finally {
       outfitSwitching = false;
+      pending = '';
+      for (const control of [saveOutfit,btnOutfitAdd,cfgOutfitSelect,cfgOutfitName,btnPickPmx,btnReloadModel]) {
+        control.disabled = false;
+      }
+      btnOutfitDel.disabled = draftOutfits.length <= 1 || editingOutfitId === config.activeOutfitId;
+      renderQuickOutfits();
+      recheck();
     }
   };
 
@@ -978,42 +551,30 @@ async function bootstrap() {
   const flushEditingOutfit = () => {
     const o = getEditingOutfit();
     if (o) {
-      o.name = cfgOutfitName.value.trim() || o.name || '衣装';
+      o.name = cfgOutfitName.value.trim() || o.name || t('衣装');
       o.pmxPath = cfgPmx.value.trim();
     }
   };
 
   const renderOutfitSelects = () => {
-    outfitQuickSelect.innerHTML = '';
+    renderQuickOutfits();
     cfgOutfitSelect.innerHTML = '';
     for (const o of draftOutfits) {
-      const opt1 = document.createElement('option');
-      opt1.value = o.id;
-      opt1.textContent = o.name;
-      outfitQuickSelect.appendChild(opt1);
 
-      const opt2 = document.createElement('option');
-      opt2.value = o.id;
-      opt2.textContent = o.name;
-      cfgOutfitSelect.appendChild(opt2);
+      cfgOutfitSelect.add(new Option(o.name, o.id));
     }
-    outfitQuickSelect.value = config.activeOutfitId;
+
     const cur = getEditingOutfit();
     cfgOutfitSelect.value = cur.id;
     cfgOutfitName.value = cur.name;
     cfgPmx.value = cur.pmxPath;
-    btnOutfitDel.disabled = draftOutfits.length <= 1;
+    btnOutfitDel.disabled = draftOutfits.length <= 1 || editingOutfitId === config.activeOutfitId;
   };
 
-  outfitQuickSelect.addEventListener('change', async () => {
-    const nextId = outfitQuickSelect.value;
-    const picked = draftOutfits.find((o) => o.id === nextId);
-    if (!picked) return;
-    editingOutfitId = nextId;
-    config = await window.petAPI.saveConfig({ activeOutfitId: nextId, pmxPath: picked.pmxPath, outfits: draftOutfits });
-    renderOutfitSelects();
-    await loadCurrentModel('outfit');
-  });
+  saveOutfit.onclick = () => {
+    flushEditingOutfit();
+    void loadCurrentModel('outfit', structuredClone(getEditingOutfit()), true);
+  };
 
   cfgOutfitSelect.addEventListener('change', () => {
     flushEditingOutfit();
@@ -1024,22 +585,16 @@ async function bootstrap() {
   btnOutfitAdd.addEventListener('click', () => {
     flushEditingOutfit();
     const id = `outfit-${Date.now().toString(36)}`;
-    draftOutfits.push({ id, name: `衣装 ${draftOutfits.length + 1}`, pmxPath: '' });
+    draftOutfits.push({ id, name: `${t("衣装")} ${draftOutfits.length + 1}`, pmxPath: '' });
     editingOutfitId = id;
     renderOutfitSelects();
   });
 
   btnOutfitDel.addEventListener('click', async () => {
-    if (draftOutfits.length <= 1) return;
+    if (draftOutfits.length <= 1 || editingOutfitId === config.activeOutfitId) return;
     draftOutfits = draftOutfits.filter((o) => o.id !== editingOutfitId);
     editingOutfitId = draftOutfits[0].id;
-    config = await window.petAPI.saveConfig({
-      activeOutfitId: editingOutfitId,
-      pmxPath: draftOutfits[0].pmxPath,
-      outfits: draftOutfits
-    });
     renderOutfitSelects();
-    await loadCurrentModel();
   });
 
   // Live lighting sliders
@@ -1052,7 +607,7 @@ async function bootstrap() {
     cfgLightBrightVal.textContent = lighting.brightness.toFixed(2);
     cfgLightWarmVal.textContent = lighting.warmth.toFixed(1);
     cfgLightRimVal.textContent = lighting.rim.toFixed(1);
-    viewer.setLighting(lighting);
+    api.stage({type:'setLighting',args:[lighting]});
   };
 
   cfgLightBright.value = String(config.lighting?.brightness ?? 1.0);
@@ -1060,9 +615,17 @@ async function bootstrap() {
   cfgLightRim.value = String(config.lighting?.rim ?? 1.0);
   applyLightingFromUI();
 
-  cfgLightBright.addEventListener('input', applyLightingFromUI);
-  cfgLightWarm.addEventListener('input', applyLightingFromUI);
-  cfgLightRim.addEventListener('input', applyLightingFromUI);
+  let lightingTimer = 0;
+  for (const slider of [cfgLightBright,cfgLightWarm,cfgLightRim]) {
+    slider.oninput = () => {
+      applyLightingFromUI();
+      clearTimeout(lightingTimer);
+      lightingTimer = window.setTimeout(async () => {
+        const lighting = {brightness:+cfgLightBright.value, warmth:+cfgLightWarm.value, rim:+cfgLightRim.value};
+        if (!await save({lighting})) api.stage({type:'setLighting',args:[config.lighting]});
+      },350);
+    };
+  }
 
   // Multi-LLM Profile Manager
   const getEditingLlm = () => draftLlmProfiles.find((p) => p.id === editingLlmId) || draftLlmProfiles[0];
@@ -1098,16 +661,7 @@ async function bootstrap() {
     flushEditingLlm();
     editingLlmId = cfgLlmSelect.value;
     renderLlmSelect();
-    const cur = getEditingLlm();
-    config = await window.petAPI.saveConfig({
-      activeLlmId: cur.id,
-      llmProfiles: draftLlmProfiles,
-      llmUrl: cur.url,
-      llmModel: cur.model,
-      llmApiKey: cur.apiKey
-    });
-    refreshServiceHealth();
-    showBubble(`LLMを「${cur.name}」に切り替えました`, 2000);
+
   });
 
   btnLlmAdd.addEventListener('click', () => {
@@ -1115,7 +669,7 @@ async function bootstrap() {
     const id = `llm-${Date.now().toString(36)}`;
     draftLlmProfiles.push({
       id,
-      name: `カスタム ${draftLlmProfiles.length + 1}`,
+      name: `${t("カスタム")} ${draftLlmProfiles.length + 1}`,
       url: 'http://192.168.1.100:8088/v1',
       model: '',
       apiKey: ''
@@ -1129,15 +683,7 @@ async function bootstrap() {
     draftLlmProfiles = draftLlmProfiles.filter((p) => p.id !== editingLlmId);
     editingLlmId = draftLlmProfiles[0].id;
     renderLlmSelect();
-    const cur = getEditingLlm();
-    config = await window.petAPI.saveConfig({
-      activeLlmId: cur.id,
-      llmProfiles: draftLlmProfiles,
-      llmUrl: cur.url,
-      llmModel: cur.model,
-      llmApiKey: cur.apiKey
-    });
-    refreshServiceHealth();
+
   });
 
   // Multi-language & multi-voice preset UI
@@ -1150,15 +696,15 @@ async function bootstrap() {
     const p = draftProfiles[editingLang];
     const v = getActiveVoiceOf(editingLang);
     if (v) {
-      v.name = cfgVoiceName.value.trim() || v.name || '音声';
+      v.name = cfgVoiceName.value.trim() || v.name || t('音声');
       v.refAudioPath = cfgRef.value.trim();
       v.promptText = cfgPrompt.value.trim();
       p.refAudioPath = v.refAudioPath;
       p.promptText = v.promptText;
     }
-    p.textLang = editingLang;
-    p.promptLang = editingLang;
-    p.systemPrompt = cfgSysPrompt.value.trim();
+    if (cfgSysPrompt.value !== p.systemPrompt.replace(/\r\n/g, '\n')) {
+      p.systemPrompt = cfgSysPrompt.value;
+    }
   };
 
   const renderQuickVoiceSelect = () => {
@@ -1204,9 +750,7 @@ async function bootstrap() {
     p.refAudioPath = active.refAudioPath;
     p.promptText = active.promptText;
     renderLangTabs();
-    config = await window.petAPI.saveConfig({ langProfiles: draftProfiles });
-    renderQuickVoiceSelect();
-    showBubble(`音声を「${active.name}」に切り替えました`, 1800);
+
   });
 
   voiceQuickSelect.addEventListener('change', async () => {
@@ -1217,10 +761,11 @@ async function bootstrap() {
     const active = getActiveVoiceOf(activeLang);
     p.refAudioPath = active.refAudioPath;
     p.promptText = active.promptText;
-    config = await window.petAPI.saveConfig({ langProfiles: draftProfiles });
+    const persisted = structuredClone(config.langProfiles);
+    persisted[activeLang].activeVoiceId = active.id;
+    await save({langProfiles: persisted});
     if (editingLang === activeLang) renderLangTabs();
     renderQuickVoiceSelect();
-    showBubble(`音声を「${active.name}」に切り替えました`, 1800);
   });
 
   btnVoiceAdd.addEventListener('click', () => {
@@ -1229,7 +774,7 @@ async function bootstrap() {
     const newId = `${editingLang}-v-${Date.now().toString(36)}`;
     p.voices.push({
       id: newId,
-      name: `${LANG_META[editingLang].short}音声 ${p.voices.length + 1}`,
+      name: `${LANG_META[editingLang].short} ${t("音声")} ${p.voices.length + 1}`,
       refAudioPath: '',
       promptText: ''
     });
@@ -1245,9 +790,7 @@ async function bootstrap() {
     p.refAudioPath = p.voices[0].refAudioPath;
     p.promptText = p.voices[0].promptText;
     renderLangTabs();
-    config = await window.petAPI.saveConfig({ langProfiles: draftProfiles });
-    renderQuickVoiceSelect();
-    showBubble('音声プリセットを削除しました', 1800);
+
   });
 
   let chatMode: 'ai' | 'tts' = 'ai';
@@ -1258,9 +801,9 @@ async function bootstrap() {
     const meta = LANG_META[activeLang];
     btnLangQuick.textContent = meta.short;
     renderQuickVoiceSelect();
-    btnModeToggle.textContent = chatMode === 'ai' ? 'AI会話' : '読み上げ';
+    btnModeToggle.textContent = chatMode === 'ai' ? t('AI会話') : t('読み上げ');
     btnModeToggle.classList.toggle('active', chatMode === 'ai');
-    talkInput.placeholder = chatMode === 'ai' ? meta.placeholderAi : meta.placeholderTts;
+    talkInput.placeholder = t(chatMode === 'ai' ? '入力' : '朗読入力');
   };
 
   document.querySelectorAll<HTMLButtonElement>('.lang-tab').forEach((btn) => {
@@ -1269,21 +812,22 @@ async function bootstrap() {
       const nextLang = (btn.dataset.lang as LanguageCode) || 'ja';
       editingLang = nextLang;
       renderLangTabs();
-      config = await window.petAPI.saveConfig({ activeLang: nextLang, langProfiles: draftProfiles });
+      if (!await save({activeLang: nextLang})) {
+        editingLang = config.activeLang;
+        renderLangTabs();
+      }
       syncModeUI();
-      showBubble(`${LANG_META[nextLang].label}に切り替えました`, 1800);
     });
   });
 
   btnLangQuick.addEventListener('click', async () => {
-    const order: LanguageCode[] = ['ja', 'zh', 'en'];
+    const order: LanguageCode[] = ['zh', 'ja', 'en', 'ko'];
     const nextLang = order[(order.indexOf(config.activeLang || 'ja') + 1) % order.length];
     flushEditingProfileToDraft();
     editingLang = nextLang;
-    config = await window.petAPI.saveConfig({ activeLang: nextLang, langProfiles: draftProfiles });
+    if (!await save({activeLang: nextLang})) editingLang = config.activeLang;
     renderLangTabs();
     syncModeUI();
-    showBubble(`言語を「${LANG_META[nextLang].short}」に切り替えました`, 1800);
   });
 
   const syncConfigInputs = () => {
@@ -1306,7 +850,7 @@ async function bootstrap() {
 
   btnClearChat.addEventListener('click', () => {
     chatHistory = [];
-    showBubble('短期会話記憶をリセットしました', 2000);
+    toast(t('会話リセット'));
   });
 
   // Microphone Speech-to-Text (Web Speech API)
@@ -1318,7 +862,7 @@ async function bootstrap() {
   let activeRec: { stop: () => void } | null = null;
   btnMic.addEventListener('click', () => {
     if (!SpeechRecognitionCtor) {
-      showBubble('この環境では音声認識を利用できません', 3000);
+      toast(t('この環境では音声認識を利用できません'));
       return;
     }
     if (activeRec) {
@@ -1339,12 +883,12 @@ async function bootstrap() {
       stop: () => void;
     };
     const activeLang = config.activeLang || 'ja';
-    rec.lang = LANG_META[activeLang].bcp47;
+    rec.lang = activeLang === 'zh' && config.zhScript === 'zh-Hant' ? 'zh-TW' : LANG_META[activeLang].bcp47;
     rec.interimResults = false;
     rec.maxAlternatives = 1;
 
     btnMic.classList.add('active');
-    showBubble('聞き取り中…話しかけてね', 4000);
+    toast(t('聞き取り中…'));
     activeRec = rec;
 
     rec.onresult = (ev) => {
@@ -1355,7 +899,7 @@ async function bootstrap() {
       }
     };
     rec.onerror = (ev) => {
-      showBubble(`音声認識エラー: ${ev.error}`, 2800);
+      toast(`${t("音声認識エラー")} · ${ev.error}`);
     };
     rec.onend = () => {
       activeRec = null;
@@ -1385,21 +929,21 @@ async function bootstrap() {
     if (llmOnline) llmStarting = false;
 
     ttsDot.classList.toggle('online', ttsRes.online);
-    ttsStatus.textContent = ttsRes.online ? 'TTS接続中' : 'TTS未起動';
+    ttsStatus.textContent = ttsRes.online ? t('TTS接続中') : t('TTS未起動');
     llmDot.classList.toggle('online', llmRes.online);
     if (llmRes.isCloud) {
-      llmStatus.textContent = llmRes.online ? 'クラウド接続' : 'API Key未設定';
+      llmStatus.textContent = llmRes.online ? t('クラウド接続') : t('API Key未設定');
       btnToggleLlm.style.display = 'none';
     } else {
-      llmStatus.textContent = llmRes.online ? 'LLM接続中' : llmStarting ? 'LLM読込中...' : 'LLM未起動';
+      llmStatus.textContent = llmRes.online ? t('LLM接続中') : llmStarting ? t('LLM読込中...') : t('LLM未起動');
       btnToggleLlm.style.display = '';
-      btnToggleLlm.textContent = llmRes.online ? 'LLM停止' : llmStarting ? '読込中...' : 'LLM起動';
+      btnToggleLlm.textContent = llmRes.online ? t('LLM停止') : llmStarting ? t('読込中...') : t('LLM起動');
       btnToggleLlm.disabled = llmStarting;
       btnToggleLlm.classList.toggle('active', llmRes.online);
     }
 
     if (wasStarting && llmOnline) {
-      showBubble('LLM起動完了！いつでも話しかけてね', 3000);
+      toast(t('LLM接続中'));
     }
   };
   refreshServiceHealth();
@@ -1410,7 +954,7 @@ async function bootstrap() {
     if (llmOnline) {
       btnToggleLlm.disabled = true;
       const res = await window.petAPI.llmStop();
-      showBubble(res.ok ? 'LLMを停止しました' : res.error || 'LLMの停止に失敗しました', 2500);
+      toast(res.ok ? t('LLMを停止しました') : res.error || t('LLMの停止に失敗しました'));
       window.setTimeout(async () => {
         btnToggleLlm.disabled = false;
         await refreshServiceHealth();
@@ -1418,16 +962,16 @@ async function bootstrap() {
     } else {
       llmStarting = true;
       btnToggleLlm.disabled = true;
-      btnToggleLlm.textContent = '読込中...';
-      llmStatus.textContent = 'LLM読込中...';
+      btnToggleLlm.textContent = t('読込中...');
+      llmStatus.textContent = t('LLM読込中...');
       const res = await window.petAPI.llmStart();
       if (!res.ok) {
         llmStarting = false;
         btnToggleLlm.disabled = false;
-        btnToggleLlm.textContent = 'LLM起動';
-        showBubble(res.error || 'LLMの起動に失敗しました', 4000);
+        btnToggleLlm.textContent = t('LLM起動');
+        toast(res.error || t('LLMの起動に失敗しました'));
       } else {
-        showBubble('LLMを読み込み中…しばらくお待ちください', 5000);
+        toast(t('LLM読込中...'));
         window.setTimeout(() => {
           if (llmStarting && !llmOnline) {
             llmStarting = false;
@@ -1440,8 +984,8 @@ async function bootstrap() {
 
   btnStartApi.addEventListener('click', async () => {
     const res = await window.petAPI.ttsStart();
-    if (!res.ok) showBubble(res.error || 'TTS API を起動できませんでした', 4000);
-    else showBubble('GPT-SoVITS API を起動しています…しばらくお待ちください', 4500);
+    if (!res.ok) toast(res.error || t('TTS API を起動できませんでした'));
+    else toast(t('TTS起動中'));
   });
 
   // Scheduled reminder & hourly chime (zero LLM tokens, matches active language & voice!)
@@ -1449,7 +993,7 @@ async function bootstrap() {
   let lastChimeHour = new Date().getHours();
   window.setInterval(async () => {
     const mode = Number(config.reminderMinutes ?? 0);
-    if (mode === 0 || farewellRunning) return;
+    if (mode === 0 || farewellRunning || btnSpeak.disabled || Date.now()<bubbleUntil) return;
     const lang: LanguageCode = config.activeLang || 'ja';
     const profile = config.langProfiles[lang] || config.langProfiles.ja;
     const now = new Date();
@@ -1457,17 +1001,17 @@ async function bootstrap() {
     if (mode === -1) {
       if (now.getMinutes() === 0 && now.getHours() !== lastChimeHour) {
         lastChimeHour = now.getHours();
-        msg = (HOURLY_CHIME[lang] || HOURLY_CHIME.ja)(now.getHours());
+        msg = (lines(config, lang).HOURLY_CHIME)(now.getHours());
       }
     } else if (mode > 0 && Date.now() - lastReminderAt >= mode * 60 * 1000) {
       lastReminderAt = Date.now();
-      const pool = REMINDER_LINES[lang] || REMINDER_LINES.ja;
+      const pool = lines(config, lang).REMINDER_LINES;
       msg = pool[Math.floor(Math.random() * pool.length)];
     }
 
     if (msg) {
-      viewer.setExpression('smile');
-      viewer.playMotion('wave');
+      setExpression('smile');
+      api.stage({type:'playMotion',args:['wave']});
       showBubble(msg, calcReadingDurationMs(msg, lang));
       if (ttsOnline && profile?.refAudioPath) {
         ttsPlayer.speak({
@@ -1496,16 +1040,16 @@ async function bootstrap() {
   const renderMemoryUI = () => {
     const lv = affectionLevel(memoryState.affection);
     affectionBadge.textContent = `♥ Lv.${lv}`;
-    memAffectionText.textContent = `好感度 Lv.${lv} (${memoryState.affection}/100) ・ 記憶 ${memoryState.facts.length}/15`;
+    memAffectionText.textContent = `${t("好感度")} Lv.${lv} (${memoryState.affection}/100) · ${t("長期記憶")} ${memoryState.facts.length}/15`;
     const enabled = config.longTermMemoryEnabled !== false;
-    btnMemToggle.textContent = enabled ? '長期記憶 ON' : '長期記憶 OFF';
+    btnMemToggle.textContent = enabled ? t('長期記憶 ON') : t('長期記憶 OFF');
     btnMemToggle.classList.toggle('active', enabled);
 
     memListEl.innerHTML = '';
     if (memoryState.facts.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'history-empty';
-      empty.textContent = '記憶はまだありません（会話で自動追加、または上で手動追加できます）';
+      empty.textContent = t('記憶なし');
       memListEl.appendChild(empty);
       return;
     }
@@ -1522,7 +1066,7 @@ async function bootstrap() {
       del.className = 'btn';
       del.style.padding = '2px 6px';
       del.style.fontSize = '11px';
-      del.textContent = '削除';
+      del.textContent = t('削除');
       del.addEventListener('click', async () => {
         memoryState = await window.petAPI.memoryDeleteFact(f.id);
         renderMemoryUI();
@@ -1536,9 +1080,9 @@ async function bootstrap() {
 
   btnMemToggle.addEventListener('click', async () => {
     const next = !(config.longTermMemoryEnabled !== false);
-    config = await window.petAPI.saveConfig({ longTermMemoryEnabled: next });
+    await save({ longTermMemoryEnabled: next });
     renderMemoryUI();
-    showBubble(next ? '長期記憶をオンにしました（省トークンモード）' : '長期記憶をオフにしました', 2200);
+
   });
 
   btnMemAdd.addEventListener('click', async () => {
@@ -1554,7 +1098,7 @@ async function bootstrap() {
 
   const refreshAudioStats = async () => {
     const stats = await window.petAPI.audioCacheStats();
-    audioCacheSizeEl.textContent = `音声 ${stats.totalMB}MB`;
+    audioCacheSizeEl.textContent = `${t("音声")} ${stats.totalMB}MB`;
   };
 
   const formatTime = (ts: number): string => {
@@ -1567,20 +1111,20 @@ async function bootstrap() {
   };
 
   const replayHistoryEntry = async (entry: HistoryEntry, btn: HTMLButtonElement) => {
-    const origLabel = btn.textContent || '▶ 再生';
+    const origLabel = btn.textContent || t('▶ 再生');
     btn.disabled = true;
-    btn.textContent = '再生中…';
+    btn.textContent = t('再生中…');
 
     try {
       if (entry.expression && VALID_EXPRESSIONS.has(entry.expression as ExpressionId)) {
-        viewer.setExpression(entry.expression as ExpressionId);
+        setExpression(entry.expression as ExpressionId);
         renderExprButtons();
       }
       const nextMotion =
         entry.motion && VALID_MOTIONS.has(entry.motion as MotionId) ? (entry.motion as MotionId) : 'nod';
-      viewer.playMotion(nextMotion === 'none' ? 'nod' : nextMotion);
+      api.stage({type:'playMotion',args:[nextMotion === 'none' ? 'nod' : nextMotion]});
 
-      const lang: LanguageCode = ['ja', 'zh', 'en'].includes(entry.lang) ? entry.lang : 'ja';
+      const lang: LanguageCode = ['zh', 'ja', 'en', 'ko'].includes(entry.lang) ? entry.lang : 'ja';
       const bubbleText = entry.subtitle ? `${entry.speech}\n${entry.subtitle}` : entry.speech;
       showBubble(bubbleText, calcReadingDurationMs(bubbleText, lang));
 
@@ -1632,13 +1176,13 @@ async function bootstrap() {
         )
       : historyEntries;
 
-    historyCount.textContent = `${filtered.length}件`;
+    historyCount.textContent = `${filtered.length}`;
     historyListEl.innerHTML = '';
 
     if (filtered.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'history-empty';
-      empty.textContent = q ? '該当する履歴がありません' : 'まだ会話履歴がありません';
+      empty.textContent = q ? t('該当する履歴がありません') : t('まだ会話履歴がありません');
       historyListEl.appendChild(empty);
       return;
     }
@@ -1662,7 +1206,7 @@ async function bootstrap() {
       if (entry.audioFile) {
         const cachedBadge = document.createElement('span');
         cachedBadge.className = 'badge cached';
-        cachedBadge.textContent = '音声保存済';
+        cachedBadge.textContent = t('音声保存済');
         meta.appendChild(cachedBadge);
       }
 
@@ -1671,7 +1215,7 @@ async function bootstrap() {
       playBtn.style.marginLeft = 'auto';
       playBtn.style.padding = '2px 7px';
       playBtn.style.fontSize = '11px';
-      playBtn.textContent = '▶ 再生';
+      playBtn.textContent = t('▶ 再生');
       playBtn.addEventListener('click', () => replayHistoryEntry(entry, playBtn));
       meta.appendChild(playBtn);
 
@@ -1679,7 +1223,7 @@ async function bootstrap() {
       delBtn.className = 'btn';
       delBtn.style.padding = '2px 6px';
       delBtn.style.fontSize = '11px';
-      delBtn.textContent = '削除';
+      delBtn.textContent = t('削除');
       delBtn.addEventListener('click', async () => {
         historyEntries = await window.petAPI.historyDelete(entry.id);
         renderHistoryList();
@@ -1692,13 +1236,13 @@ async function bootstrap() {
       if (entry.userText) {
         const userDiv = document.createElement('div');
         userDiv.className = 'history-user';
-        userDiv.textContent = `あなた：${entry.userText}`;
+        userDiv.textContent = `${t("あなた")}：${entry.userText}`;
         item.appendChild(userDiv);
       }
 
       const speechDiv = document.createElement('div');
       speechDiv.className = 'history-speech';
-      speechDiv.textContent = `エイメス：${entry.speech}`;
+      speechDiv.textContent = `${t("エイメス")}：${entry.speech}`;
       item.appendChild(speechDiv);
 
       historyListEl.appendChild(item);
@@ -1710,22 +1254,22 @@ async function bootstrap() {
     const res = await window.petAPI.audioCacheCleanup(true);
     historyEntries = res.history;
     renderHistoryList();
-    audioCacheSizeEl.textContent = `音声 ${res.totalMB}MB`;
-    showBubble(`音声キャッシュを ${res.removed} 件整理しました（テキスト履歴は保持）`, 2600);
+    audioCacheSizeEl.textContent = `${t("音声")} ${res.totalMB}MB`;
+    toast(t('音声消去済'));
   });
   btnHistoryClear.addEventListener('click', async () => {
     historyEntries = await window.petAPI.historyClear();
     renderHistoryList();
     refreshAudioStats();
-    showBubble('保存された履歴と音声キャッシュを消去しました', 2500);
+    toast(t('履歴消去済'));
   });
 
   // Speak / Chat handler
   const handleSpeak = async () => {
     const text = talkInput.value.trim();
-    if (!text) return;
-    talkError.style.display = 'none';
+    if (!text || btnSpeak.disabled) return;
     btnSpeak.disabled = true;
+    btnModeToggle.disabled = true;
 
     const activeLang = config.activeLang || 'ja';
     const profile = config.langProfiles[activeLang] || config.langProfiles.ja;
@@ -1734,11 +1278,11 @@ async function bootstrap() {
       let speakText = text;
       let subtitleText = '';
       let bubbleText = text;
-      let chosenExpr: ExpressionId = viewer.getExpression();
+      let chosenExpr: ExpressionId = expression;
       let chosenMotion: MotionId = 'nod';
 
       if (chatMode === 'ai') {
-        btnSpeak.textContent = '応答中...';
+        btnSpeak.textContent = t('応答中...');
         const llmRes = await window.petAPI.llmChat({
           userText: text,
           history: chatHistory,
@@ -1750,8 +1294,7 @@ async function bootstrap() {
         });
 
         if (!llmRes.ok || !llmRes.speech) {
-          talkError.textContent = llmRes.error || 'LLMの応答に失敗しました';
-          talkError.style.display = 'block';
+          toast(llmRes.error || t('LLMの応答に失敗しました'));
           return;
         }
 
@@ -1764,7 +1307,7 @@ async function bootstrap() {
 
         if (llmRes.expression && VALID_EXPRESSIONS.has(llmRes.expression as ExpressionId)) {
           chosenExpr = llmRes.expression as ExpressionId;
-          viewer.setExpression(chosenExpr);
+          setExpression(chosenExpr);
           renderExprButtons();
         }
 
@@ -1772,7 +1315,7 @@ async function bootstrap() {
           llmRes.motion && VALID_MOTIONS.has(llmRes.motion as MotionId) ? (llmRes.motion as MotionId) : 'nod';
         talkInput.value = '';
         showBubble(bubbleText, calcReadingDurationMs(bubbleText, activeLang));
-        viewer.playMotion(chosenMotion === 'none' ? 'nod' : chosenMotion);
+        api.stage({type:'playMotion',args:[chosenMotion === 'none' ? 'nod' : chosenMotion]});
 
         // Refresh affection & any newly learned short memory fact
         memoryState = await window.petAPI.memoryLoad();
@@ -1780,7 +1323,7 @@ async function bootstrap() {
       } else {
         talkInput.value = '';
         showBubble(bubbleText, calcReadingDurationMs(bubbleText, activeLang));
-        viewer.triggerNod();
+        api.stage({type:'triggerNod',args:[]});
       }
 
       const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1802,7 +1345,7 @@ async function bootstrap() {
       // In AI chat mode, works seamlessly as text-only when TTS is offline!
       const shouldTryTts = ttsOnline && Boolean(profile.refAudioPath);
       if (shouldTryTts || (chatMode === 'tts' && ttsOnline)) {
-        btnSpeak.textContent = '音声生成...';
+        btnSpeak.textContent = t('音声生成...');
         const ttsRes = await ttsPlayer.speak({
           text: speakText,
           ttsUrl: config.ttsUrl,
@@ -1815,12 +1358,7 @@ async function bootstrap() {
 
         if (!ttsRes.ok) {
           if (chatMode === 'tts') {
-            talkError.textContent = ttsRes.error || '音声合成に失敗しました';
-            talkError.style.display = 'block';
-            if ((ttsRes.error || '').includes('ref_audio_path')) {
-              activeTab = 'settings';
-              syncTabs();
-            }
+            toast(ttsRes.error || t('音声合成に失敗しました'));
           } else {
             refreshServiceHealth();
           }
@@ -1838,15 +1376,19 @@ async function bootstrap() {
           }
         }
       }
+    } catch (error) {
+      console.error(error);
+      toast(t(chatMode === 'ai' ? 'LLMの応答に失敗しました' : '音声合成に失敗しました'));
     } finally {
       btnSpeak.disabled = false;
-      btnSpeak.textContent = '送信';
+      btnModeToggle.disabled = false;
+      btnSpeak.textContent = t('送信');
     }
   };
 
   btnSpeak.addEventListener('click', handleSpeak);
   talkInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') handleSpeak();
+    if (e.key === 'Enter' && !e.isComposing && !btnSpeak.disabled) handleSpeak();
   });
 
   // Settings actions
@@ -1862,9 +1404,9 @@ async function bootstrap() {
     const picked = await window.petAPI.pickVmdDir();
     if (picked) {
       cfgVmdDir.value = picked;
-      config = await window.petAPI.saveConfig({ vmdDir: picked });
+      await save({ vmdDir: picked });
       await refreshVmdLibrary(picked);
-      showBubble(`VMDフォルダを更新しました（${vmdCount}件）`, 2500);
+
     }
   });
 
@@ -1876,174 +1418,124 @@ async function bootstrap() {
     }
   });
 
-  btnSaveCfg.addEventListener('click', async () => {
-    flushEditingProfileToDraft();
-    flushEditingOutfit();
-    flushEditingLlm();
-
-    const curOutfit = getEditingOutfit();
-    const curLlm = getEditingLlm();
-    const pmxChanged = curOutfit.pmxPath !== config.pmxPath;
-
-    const lighting: LightingConfig = {
-      brightness: Number(cfgLightBright.value),
-      warmth: Number(cfgLightWarm.value),
-      rim: Number(cfgLightRim.value)
-    };
-
-    config = await window.petAPI.saveConfig({
-      activeOutfitId: curOutfit.id,
-      outfits: draftOutfits,
-      pmxPath: curOutfit.pmxPath,
-      lighting,
-      vmdDir: cfgVmdDir.value.trim(),
-      ttsUrl: cfgUrl.value.trim() || 'http://127.0.0.1:9880',
-      activeLlmId: curLlm.id,
-      llmProfiles: draftLlmProfiles,
-      llmUrl: curLlm.url,
-      llmModel: curLlm.model,
-      llmApiKey: curLlm.apiKey || (curLlm.url.includes(':11434') ? 'ollama' : 'llama'),
-      reminderMinutes: Number(cfgReminder.value || 0),
-      audioCacheMaxDays: Number(cfgCacheDays.value || 7),
-      audioCacheMaxMB: Math.max(20, Number(cfgCacheMb.value || 200)),
-      activeLang: editingLang,
-      langProfiles: draftProfiles
-    });
-
-    const cleaned = await window.petAPI.audioCacheCleanup(false);
-    historyEntries = cleaned.history;
-    renderHistoryList();
-    audioCacheSizeEl.textContent = `音声 ${cleaned.totalMB}MB`;
-    renderOutfitSelects();
-    renderLlmSelect();
+  const theme = document.querySelector<HTMLSelectElement>('#theme')!;
+  const langSelect = document.querySelector<HTMLSelectElement>('#ui-lang')!;
+  const script = document.querySelector<HTMLSelectElement>('#script')!;
+  theme.value = config.theme;
+  script.value = config.zhScript;
+  langSelect.value = config.uiLang;
+  theme.onchange = async () => {
+    document.documentElement.dataset.theme = theme.value;
+    if (!await save({theme:theme.value as PetConfig['theme']})) {
+      document.documentElement.dataset.theme = theme.value = config.theme;
+    }
+    api.stage({type:"theme",theme:config.theme});
+  };
+  function updateLanguage(lang: LanguageCode) {
+    localize(lang);
+    controls.label();
+    syncAutoBtn();
     syncModeUI();
-    showBubble('設定を保存しました', 2000);
-    refreshServiceHealth();
-    await refreshVmdLibrary(config.vmdDir);
-    if (pmxChanged) await loadCurrentModel('outfit');
-  });
+    syncViewBtn();
+    renderExprButtons();
+    renderQuickOutfits();
+    renderMemoryUI();
+    renderHistoryList();
+    btnBeatReact.textContent = t(beatDetector.isRunning() ? '音反応 ON' : '音反応 OFF');
+    void refreshServiceHealth();
+    void refreshAudioStats();
+    recheck();
+  }
+  langSelect.onchange = async () => {
+    const lang = langSelect.value as LanguageCode;
+    updateLanguage(lang);
+    if (!await save({uiLang:lang})) {
+      langSelect.value = config.uiLang;
+      updateLanguage(config.uiLang);
+    }
+  };
+  script.onchange = async () => {
+    flushEditingProfileToDraft();
+    const old = config.langProfiles.zh.systemPrompt;
+    if (!await save({zhScript:script.value as PetConfig['zhScript']})) script.value = config.zhScript;
+    if (draftProfiles.zh.systemPrompt === old) {
+      draftProfiles.zh.systemPrompt = config.langProfiles.zh.systemPrompt;
+      if (editingLang === 'zh' && cfgSysPrompt.value === old) cfgSysPrompt.value = draftProfiles.zh.systemPrompt;
+    }
+  };
+  cfgReminder.onchange = async () => {
+    lastReminderAt = Date.now();
+    lastChimeHour = new Date().getHours();
+    if (!await save({reminderMinutes:+cfgReminder.value})) cfgReminder.value = String(config.reminderMinutes);
+  };
+  const validUrl = (value:string) => {
+    try { return ['http:', 'https:'].includes(new URL(value).protocol); }
+    catch { return false; }
+  };
+  btnSaveCfg.onclick = async () => {
+    if (currentPage() === 1) {
+      flushEditingLlm();
+      const llm = getEditingLlm();
+      if (!validUrl(llm.url)) return toast(t('無効なURL'));
+      await save({activeLlmId:llm.id,llmProfiles:draftLlmProfiles,llmUrl:llm.url,
+        llmModel:llm.model,llmApiKey:llm.apiKey});
+      renderLlmSelect();
+      await refreshServiceHealth();
+    } else if (currentPage() === 2) {
+      flushEditingProfileToDraft();
+      const ttsUrl = cfgUrl.value.trim();
+      if (!validUrl(ttsUrl)) return toast(t('無効なURL'));
+      if (await save({ttsUrl,langProfiles:draftProfiles})) {
+        renderQuickVoiceSelect();
+        renderLangTabs();
+        await refreshServiceHealth();
+      }
+    } else if (currentPage() === 3 && cfgCacheMb.reportValidity()) {
+      if (await save({audioCacheMaxDays:+cfgCacheDays.value,audioCacheMaxMB:Math.max(20,+cfgCacheMb.value)})) {
+        const cleaned = await window.petAPI.audioCacheCleanup(false);
+        historyEntries = cleaned.history;
+        renderHistoryList();
+        await refreshAudioStats();
+      }
+    }
+  };
 
   btnReloadModel.addEventListener('click', () => loadCurrentModel('outfit'));
 
-  // Drag window, head-pat gesture & body-part tap detection
-  let isDragging = false;
-  let dragMoved = false;
-  let lastScreenX = 0;
-  let lastScreenY = 0;
-  let downClientX = 0;
-  let downClientY = 0;
-  let ignoringMouse = false;
-  let lastHitCheck = 0;
-
-  let petLastX = 0;
-  let petLastDir = 0;
-  let petReversals = 0;
-  let petLastMoveAt = 0;
-  let petCooldownUntil = 0;
-
-  const isOverUI = (target: EventTarget | null): boolean => {
-    return target instanceof HTMLElement && Boolean(target.closest('#ui-root'));
+  const apply = (state:import('./types').Runtime) => {
+    if (state.version < (config.version ?? 0)) return;
+    config.version = state.version;
+    if (config.gameMode !== state.gameMode && state.active) {
+      showBubble(t(state.gameMode ? 'gameModeOn' : 'gameModeOff'), state.gameMode ? 3400 : 2400);
+    }
+    config.gameMode = state.gameMode;
+    document.getElementById('btn-game-mode')!.setAttribute('aria-pressed', String(state.gameMode));
+    config.petHidden = state.petHidden;
+    config.alwaysOnTop = state.alwaysOnTop;
+    controls.label();
+    beatDetector.pauseAnalysis(!state.active);
+    ttsPlayer.pauseAnalysis(!state.active);
   };
-
-  window.addEventListener('pointermove', (e) => {
-    viewer.setPointer(e.clientX, e.clientY);
-
-    if (isDragging) {
-      const dx = e.screenX - lastScreenX;
-      const dy = e.screenY - lastScreenY;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-        dragMoved = true;
-        window.petAPI.moveWindowBy(dx, dy);
-        lastScreenX = e.screenX;
-        lastScreenY = e.screenY;
-      }
-      return;
-    }
-
-    const now = performance.now();
-    if (!isOverUI(e.target) && now > petCooldownUntil && viewer.isPointOverHead(e.clientX, e.clientY)) {
-      if (now - petLastMoveAt > 900) {
-        petReversals = 0;
-        petLastDir = 0;
-        petLastX = e.clientX;
-      } else {
-        const dx = e.clientX - petLastX;
-        if (Math.abs(dx) > 12) {
-          const dir = dx > 0 ? 1 : -1;
-          if (petLastDir !== 0 && dir !== petLastDir) {
-            petReversals++;
-            if (petReversals >= 3) {
-              petReversals = 0;
-              petLastDir = 0;
-              petCooldownUntil = now + 3800;
-              triggerHeadPet();
-            }
-          }
-          petLastDir = dir;
-          petLastX = e.clientX;
-        }
-      }
-      petLastMoveAt = now;
-    }
-
-    if (gameMode) {
-      ignoringMouse = true;
-      return;
-    }
-
-    if (now - lastHitCheck < 50) return;
-    lastHitCheck = now;
-
-    const overInteractive = isOverUI(e.target) || viewer.isPointOverCharacter(e.clientX, e.clientY);
-    const shouldIgnore = !overInteractive;
-    if (shouldIgnore !== ignoringMouse) {
-      ignoringMouse = shouldIgnore;
-      window.petAPI.setIgnoreMouse(shouldIgnore);
+  api.onRuntime(apply);
+  api.onReport(event=>{
+    switch (event.type) {
+      case 'loaded': finishLoad?.(event.error); break;
+      case 'head': void triggerHeadPet(); break;
+      case 'face': triggerFaceTap(); break;
+      case 'body': triggerBodyTap(); break;
+      case 'vmd': vmdStatus.textContent = event.name ? t('再生中') + ': ' + event.name : 'VMD ' + vmdCount; break;
+      case 'saveError': toast(t('保存失敗')); break;
     }
   });
-
-  canvas.addEventListener('pointerdown', (e) => {
-    if (gameMode) return;
-    if (e.button !== 0) return;
-    isDragging = true;
-    dragMoved = false;
-    lastScreenX = e.screenX;
-    lastScreenY = e.screenY;
-    downClientX = e.clientX;
-    downClientY = e.clientY;
-    canvas.classList.add('dragging');
-  });
-
-  window.addEventListener('pointerup', () => {
-    if (!isDragging) return;
-    isDragging = false;
-    canvas.classList.remove('dragging');
-    if (!dragMoved) {
-      const zone = viewer.getHitZone(downClientX, downClientY);
-      if (zone === 'head') triggerHeadPet();
-      else if (zone === 'face') triggerFaceTap();
-      else if (zone === 'body') triggerBodyTap();
-      else viewer.triggerNod();
-    }
-  });
-
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      viewer.adjustZoom(e.deltaY);
-    },
-    { passive: false }
-  );
-
-  // Initial load: hide until model is 100% loaded & settled, then walk smoothly onto screen!
-  syncTabs();
+  apply(await api.getRuntime());
+  const startup = loadCurrentModel('startup');
   historyEntries = await window.petAPI.historyList();
   renderHistoryList();
   await refreshAudioStats();
   await refreshServiceHealth();
-  await loadCurrentModel('startup');
+  await startup;
   await refreshVmdLibrary(config.vmdDir);
 }
 
-bootstrap();
+if (new URLSearchParams(location.search).get('window') === 'pet') void import('./stage').then(m=>m.start());
+else void bootstrap();

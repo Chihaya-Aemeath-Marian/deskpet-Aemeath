@@ -4,6 +4,8 @@ dist/
 
 # User secrets, private local paths, chat logs, and audio cache
 pet-config.json
+pet-config.json.bak
+pet-config.json.*.tmp
 local-paths.bat
 chat-history.json
 memory.json
@@ -13,7 +15,15 @@ audio-cache/
 motions/*
 !motions/.gitkeep
 
+# User 3D models & archives (keep folder layout only)
+models/**
+!models/
+!models/README.md
+!models/*/
+!models/*/.gitkeep
+
 # OS / Editor
+*.lnk
 .DS_Store
 Thumbs.db
 *.log

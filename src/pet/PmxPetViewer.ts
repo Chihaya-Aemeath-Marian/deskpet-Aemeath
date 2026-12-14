@@ -1,4 +1,8 @@
+import {ModelResources} from './ModelResources';
+import {OutfitLoader,loadOutfit} from './OutfitLoader';
+import {RenderScheduler} from './RenderScheduler';
 import * as THREE from 'three';
+import { framing, poseEnvelope } from './framing';
 import { MMDLoader } from 'three/examples/jsm/loaders/MMDLoader.js';
 import { TGALoader } from 'three/examples/jsm/loaders/TGALoader.js';
 import { CCDIKSolver } from 'three/examples/jsm/animation/CCDIKSolver.js';
@@ -127,171 +131,29 @@ function windowsPathToPetUrl(winPath: string): string {
   return `pet-file://local/${parts.join('/')}`;
 }
 
-export class PmxPetViewer {
-  private canvas: HTMLCanvasElement;
-  private renderer: THREE.WebGLRenderer;
-  private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
-  private hemiLight: THREE.HemisphereLight;
-  private keyLight: THREE.DirectionalLight;
-  private rimLight: THREE.DirectionalLight;
-  private clock = new THREE.Clock();
-  private loader: MMDLoader;
-
-  private mesh: THREE.SkinnedMesh | null = null;
-  private modelGroup = new THREE.Group();
-  private boneMap = new Map<string, THREE.Bone>();
-  private restEuler = new Map<string, THREE.Euler>();
-  private restQuat = new Map<string, THREE.Quaternion>();
-  private restPos = new Map<string, THREE.Vector3>();
-  private ikSolver: CCDIKSolver | null = null;
-  private vmdHelper: MMDAnimationHelper | null = null;
-  private ikControlledBones = new Set<string>(['左足', '右足', '左ひざ', '右ひざ', '左足首', '右足首']);
-  private swayBones: SwayBone[] = [];
-  private leftArmRig: ArmRig | null = null;
-  private rightArmRig: ArmRig | null = null;
-  private capeDrapeBones: CapeDrapeBone[] = [];
-  private smoothLeftArm: ArmPoseTarget = { tx: 0.25, ty: -0.92, tz: 0.08, px: 0.35, py: -0.35, pz: -0.87, twist: 0.0, wx: 0, wy: 0, wz: 0 };
-  private smoothRightArm: ArmPoseTarget = { tx: -0.23, ty: -0.91, tz: 0.11, px: -0.35, py: -0.35, pz: -0.87, twist: 0.0, wx: 0, wy: 0, wz: 0 };
-  private morphDict: Record<string, number> = {};
-  private activeExprPresets: Record<ExpressionId, Record<string, number>> = { ...BASE_EXPRESSION_PRESETS };
-  private activeManagedMorphs: string[] = ALL_MANAGED_NON_VOWEL_MORPHS.slice();
-  private musicBeat = 0;
-  private musicEnergy = 0;
-  private musicSide = 0;
-
-  // VMD AnimationMixer playback
-  private mixer: THREE.AnimationMixer | null = null;
-  private vmdClipCache = new Map<string, THREE.AnimationClip>();
-  private currentVmdAction: THREE.AnimationAction | null = null;
-  private vmdActive = false;
-  private vmdTimeLeft = 0;
-  private vmdFiles: VmdFileEntry[] = [];
-  private vmdLoading = false;
-  private onVmdStateChange?: (playingName: string | null) => void;
-
-  private viewMode: ViewMode = 'full';
-  private modelHeight = 16;
-  private modelWidth = 6;
-  private modelDepth = 4;
-  private hitCorners: THREE.Vector3[] = [];
-  private projVec = new THREE.Vector3();
-  private cameraTargetPos = new THREE.Vector3(0, 10, 26);
-  private cameraTargetLook = new THREE.Vector3(0, 9, 0);
-  private currentLook = new THREE.Vector3(0, 9, 0);
-  private zoomOffset = 0;
-
-  // Gaze & autonomous gaze wandering
-  private mouseGazeX = 0;
-  private mouseGazeY = 0;
-  private lastMouseTime = 0;
-  private autoGazeX = 0;
-  private autoGazeY = 0;
-  private nextAutoGazeIn = 3.0;
-  private gazeX = 0;
-  private gazeY = 0;
-  private prevGazeX = 0;
-  private headVelX = 0;
-
-  // Autonomous behavior state machine
-  private autoBehavior = true;
-  private idleStance: IdleStance = 'relaxedL';
-  private nextStanceIn = 14;
-  private activeMotion: MotionId = 'none';
-  private motionElapsed = 0;
-  private motionDuration = 1;
-  private nextAutoActionIn = 9;
-  private tempExpression: ExpressionId | null = null;
-  private tempExprRemaining = 0;
-  private nextTempExprIn = 14;
-
-  // Smoothed bone offset accumulator
-  private smoothOffsets = new Map<string, { x: number; y: number; z: number }>();
-
-  // Blinking
-  private nextBlinkIn = 2.4;
-  private blinkElapsed = -1;
-  private readonly blinkDuration = 0.26;
-
-  // Expression blending
-  private currentExpression: ExpressionId = 'normal';
-  private morphWeights = new Map<string, number>();
-
-  // Lip-sync
-  private lipSync: LipSyncFrame = { level: 0, low: 0, mid: 0, high: 0 };
-  private talkActivity = 0;
-  private smoothVowelA = 0;
-  private smoothVowelI = 0;
-  private smoothVowelU = 0;
-  private smoothVowelO = 0;
-
-  private rafId = 0;
-
-  constructor(canvas: HTMLCanvasElement, onVmdStateChange?: (playingName: string | null) => void) {
-    this.canvas = canvas;
-    this.onVmdStateChange = onVmdStateChange;
-
-    const manager = new THREE.LoadingManager();
-    manager.addHandler(/\.tga$/i, new TGALoader(manager));
-    this.loader = new MMDLoader(manager);
-
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      alpha: true,
-      antialias: true,
-      premultipliedAlpha: false,
-      powerPreference: 'high-performance'
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    this.renderer.setClearColor(0x000000, 0);
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-    this.scene = new THREE.Scene();
-    this.scene.add(this.modelGroup);
-
-    this.camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
-    this.camera.position.copy(this.cameraTargetPos);
-    this.camera.lookAt(this.currentLook);
-
-    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8d8ee, 1.35);
-    this.hemiLight.position.set(0, 25, 0);
-    this.scene.add(this.hemiLight);
-
-    this.keyLight = new THREE.DirectionalLight(0xfffaf4, 0.95);
-    this.keyLight.position.set(8, 18, 16);
-    this.scene.add(this.keyLight);
-
-    this.rimLight = new THREE.DirectionalLight(0xdce8ff, 0.45);
-    this.rimLight.position.set(-10, 14, -12);
-    this.scene.add(this.rimLight);
-
-    this.resize();
-    window.addEventListener('resize', () => this.resize());
-    this.animate();
-  }
-
-  public resize(): void {
-    const w = Math.max(window.innerWidth, 1);
-    const h = Math.max(window.innerHeight, 1);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
-    this.updateCameraTargets();
-  }
-
-  public async loadPmx(winPath: string): Promise<{ morphCount: number; boneCount: number }> {
-    const url = windowsPathToPetUrl(winPath);
-    this.stopVmd();
-    this.vmdClipCache.clear();
-
-    const mesh = await new Promise<THREE.SkinnedMesh>((resolve, reject) => {
-      this.loader.load(url, (loaded) => resolve(loaded), undefined, (err) => reject(err));
-    });
-
-    while (this.modelGroup.children.length > 0) {
-      this.modelGroup.remove(this.modelGroup.children[0]);
-    }
-
+class PmxRig {
+  protected mesh: THREE.SkinnedMesh | null = null;
+  protected boneMap = new Map<string, THREE.Bone>();
+  protected restEuler = new Map<string, THREE.Euler>();
+  protected restQuat = new Map<string, THREE.Quaternion>();
+  protected restPos = new Map<string, THREE.Vector3>();
+  protected ikSolver: CCDIKSolver | null = null;
+  protected swayBones: SwayBone[] = [];
+  protected leftArmRig: ArmRig | null = null;
+  protected rightArmRig: ArmRig | null = null;
+  protected capeDrapeBones: CapeDrapeBone[] = [];
+  protected morphDict: Record<string, number> = {};
+  protected activeExprPresets: Record<ExpressionId, Record<string, number>> = { ...BASE_EXPRESSION_PRESETS };
+  protected activeManagedMorphs: string[] = ALL_MANAGED_NON_VOWEL_MORPHS.slice();
+  protected mixer: THREE.AnimationMixer | null = null;
+  protected modelHeight = 16;
+  protected modelWidth = 6;
+  protected modelDepth = 4;
+  protected hitCorners: THREE.Vector3[] = [];
+  protected restBounds = new THREE.Box3();
+  protected measurePose?: () => THREE.Box3;
+  resources?:ModelResources;
+  initialize(mesh:THREE.SkinnedMesh) {
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const mat of mats) {
       if ('shininess' in mat && typeof mat.shininess === 'number') {
@@ -300,44 +162,14 @@ export class PmxPetViewer {
       mat.needsUpdate = true;
     }
 
-    const box = new THREE.Box3().setFromObject(mesh);
+    const box = new THREE.Box3().setFromObject(mesh, true);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
-    box.getSize(size);
     box.getCenter(center);
 
     mesh.position.set(-center.x, -box.min.y, -center.z);
-    this.modelHeight = Math.max(size.y, 1);
-    this.modelWidth = Math.max(size.x * 0.42, 2.2);
-    this.modelDepth = Math.max(size.z * 0.5, 1.8);
-    const hw = this.modelWidth * 0.5;
-    const hd = this.modelDepth * 0.5;
-    this.hitCorners = [
-      new THREE.Vector3(-hw, 0, -hd),
-      new THREE.Vector3(hw, 0, -hd),
-      new THREE.Vector3(-hw, 0, hd),
-      new THREE.Vector3(hw, 0, hd),
-      new THREE.Vector3(-hw, this.modelHeight, -hd),
-      new THREE.Vector3(hw, this.modelHeight, -hd),
-      new THREE.Vector3(-hw, this.modelHeight, hd),
-      new THREE.Vector3(hw, this.modelHeight, hd)
-    ];
-    this.modelGroup.add(mesh);
-
     this.mesh = mesh;
     this.mixer = new THREE.AnimationMixer(mesh);
-    this.boneMap.clear();
-    this.restEuler.clear();
-    this.restQuat.clear();
-    this.restPos.clear();
-    this.smoothOffsets.clear();
-    this.swayBones = [];
-    this.leftArmRig = null;
-    this.rightArmRig = null;
-    this.capeDrapeBones = [];
-    this.morphWeights.clear();
-    this.ikSolver = null;
-    this.vmdHelper = null;
 
     if (mesh.skeleton) {
       for (const bone of mesh.skeleton.bones) {
@@ -362,114 +194,24 @@ export class PmxPetViewer {
 
     this.applyRelaxedStandingPose();
     this.collectSecondarySwayBones();
-    this.updateCameraTargets(true);
-
-    return {
-      morphCount: Object.keys(this.morphDict).length,
-      boneCount: this.boneMap.size
-    };
-  }
-
-  public setAutoBehavior(enabled: boolean): void {
-    this.autoBehavior = enabled;
-    if (!enabled) {
-      this.tempExpression = null;
-      this.tempExprRemaining = 0;
-      this.idleStance = 'relaxedL';
-    }
-  }
-
-  public setVmdLibrary(files: VmdFileEntry[]): void {
-    this.vmdFiles = files.slice();
-  }
-
-  public async playRandomVmd(maxDurationSec = 14): Promise<string | null> {
-    if (!this.mesh || this.vmdFiles.length === 0 || this.vmdLoading) return null;
-    const pick = this.vmdFiles[Math.floor(Math.random() * this.vmdFiles.length)];
-    const ok = await this.playVmd(pick.path, pick.name, maxDurationSec);
-    return ok ? pick.name : null;
-  }
-
-  public async playVmd(winPath: string, displayName?: string, maxDurationSec = 18): Promise<boolean> {
-    if (!this.mesh || !this.mixer || this.vmdLoading) return false;
-    this.vmdLoading = true;
-    try {
-      let clip = this.vmdClipCache.get(winPath);
-      if (!clip) {
-        const url = windowsPathToPetUrl(winPath);
-        clip = await new Promise<THREE.AnimationClip>((resolve, reject) => {
-          this.loader.loadAnimation(
-            url,
-            this.mesh!,
-            (loaded) => resolve(loaded as THREE.AnimationClip),
-            undefined,
-            (err) => reject(err)
-          );
-        });
-        this.vmdClipCache.set(winPath, clip);
+    // Re-measure in the actual standing pose, after the arm and sleeve adjustments.
+    mesh.updateMatrixWorld(true);
+    this.restBounds.setFromObject(mesh, true);
+    this.restBounds.getSize(size);
+    this.restBounds.getCenter(center);
+    this.modelWidth = size.x;
+    this.modelHeight = size.y;
+    this.modelDepth = size.z;
+    this.measurePose = poseEnvelope(mesh);
+    this.hitCorners = [];
+    for (const x of [center.x - this.modelWidth / 2, center.x + this.modelWidth / 2]) {
+      for (const y of [this.restBounds.min.y, this.restBounds.min.y + this.modelHeight]) {
+        for (const z of [center.z - this.modelDepth / 2, center.z + this.modelDepth / 2]) {
+          this.hitCorners.push(new THREE.Vector3(x,y,z));
+        }
       }
-
-      this.stopVmd(true);
-      this.activeMotion = 'none';
-
-      // Restore clean model rest pose before handing off to official MMDAnimationHelper
-      for (const [name, bone] of this.boneMap.entries()) {
-        const rq = this.restQuat.get(name);
-        if (rq) bone.quaternion.copy(rq);
-        const rp = this.restPos.get(name);
-        if (rp) bone.position.copy(rp);
-      }
-
-      const helper = new MMDAnimationHelper({ afterglow: 0.0 });
-      helper.add(this.mesh, {
-        animation: clip,
-        physics: false
-      });
-      this.vmdHelper = helper;
-      this.vmdActive = true;
-      const clipDur = Math.max(clip.duration || 4, 2.5);
-      this.vmdTimeLeft = Math.min(clipDur, maxDurationSec);
-      this.onVmdStateChange?.(displayName || winPath.split(/[\\/]/).pop() || 'VMD');
-      return true;
-    } catch (err) {
-      console.error('Failed to play VMD:', winPath, err);
-      return false;
-    } finally {
-      this.vmdLoading = false;
     }
-  }
-
-  public stopVmd(silent = false): void {
-    if (this.vmdHelper && this.mesh) {
-      try {
-        this.vmdHelper.remove(this.mesh);
-      } catch {
-        // ignore
-      }
-      this.vmdHelper = null;
-    }
-    if (this.currentVmdAction) {
-      this.currentVmdAction.stop();
-      this.currentVmdAction = null;
-    }
-    if (this.mixer) {
-      this.mixer.stopAllAction();
-    }
-    const wasActive = this.vmdActive;
-    this.vmdActive = false;
-    this.vmdTimeLeft = 0;
-
-    for (const [name, bone] of this.boneMap.entries()) {
-      const rest = this.restEuler.get(name);
-      if (rest) bone.rotation.copy(rest);
-      const pos = this.restPos.get(name);
-      if (pos) bone.position.copy(pos);
-    }
-    this.smoothOffsets.clear();
-
-    if (wasActive && !silent) {
-      this.onVmdStateChange?.(null);
-    }
+    this.resources = new ModelResources(mesh,this.mixer);
   }
 
   private applyRelaxedStandingPose(): void {
@@ -574,103 +316,6 @@ export class PmxPetViewer {
     }
   }
 
-  private solveArmIK(rig: ArmRig | null, target: ArmPoseTarget, overrideWorldTarget?: THREE.Vector3): void {
-    if (!rig || !rig.upper.parent) return;
-
-    const L1 = rig.upperLen;
-    const L2 = rig.lowerLen;
-    const armLen = L1 + L2;
-
-    const sPos = new THREE.Vector3();
-    rig.upper.getWorldPosition(sPos);
-
-    const parentWorldQuat = new THREE.Quaternion();
-    rig.upper.parent.getWorldQuaternion(parentWorldQuat);
-    const invParent = parentWorldQuat.clone().invert();
-
-    // Desired wrist world position
-    const targetWorld = overrideWorldTarget
-      ? overrideWorldTarget.clone()
-      : new THREE.Vector3(
-          sPos.x + target.tx * armLen,
-          sPos.y + target.ty * armLen,
-          sPos.z + target.tz * armLen
-        );
-
-    const dVec = targetWorld.clone().sub(sPos);
-    const minDist = Math.abs(L1 - L2) + 0.08 * armLen;
-    const maxDist = armLen * 0.985;
-    const rawDist = dVec.length();
-    const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
-    const dir = rawDist > 1e-4 ? dVec.normalize() : new THREE.Vector3(0, -1, 0);
-
-    // Law of cosines for exact elbow bend angle
-    const cosAngle1 = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
-    const sinAngle1 = Math.sqrt(Math.max(0, 1 - cosAngle1 * cosAngle1));
-
-    const poleWorld = new THREE.Vector3(target.px, target.py, target.pz);
-    if (poleWorld.lengthSq() < 1e-5) poleWorld.set(rig.side * 0.35, -0.35, -0.87);
-    poleWorld.normalize();
-
-    const bendDir = poleWorld.clone().addScaledVector(dir, -poleWorld.dot(dir));
-    if (bendDir.lengthSq() < 1e-5) {
-      bendDir.set(0, 0, -1).addScaledVector(dir, -dir.z);
-    }
-    bendDir.normalize();
-
-    // Exact world elbow position & segment directions
-    const ePos = sPos
-      .clone()
-      .addScaledVector(dir, L1 * cosAngle1)
-      .addScaledVector(bendDir, L1 * sinAngle1);
-    const uWorld = ePos.clone().sub(sPos).normalize();
-    const fWorld = sPos.clone().addScaledVector(dir, d).sub(ePos).normalize();
-
-    // 1. Upper-arm quaternion: swing uDirRest -> uLocal, then twist so back-of-elbow aligns with bendDir
-    const uLocal = uWorld.clone().applyQuaternion(invParent).normalize();
-    const poleLocal = bendDir.clone().applyQuaternion(invParent).normalize();
-
-    const qSwing = new THREE.Quaternion().setFromUnitVectors(rig.uDirRest, uLocal);
-    const bLanded = rig.bRest.clone().applyQuaternion(qSwing);
-    bLanded.addScaledVector(uLocal, -bLanded.dot(uLocal)).normalize();
-
-    const bTarget = poleLocal.clone().addScaledVector(uLocal, -poleLocal.dot(uLocal));
-    if (bTarget.lengthSq() > 1e-5) {
-      bTarget.normalize();
-      const cross = new THREE.Vector3().crossVectors(bLanded, bTarget);
-      const twistAngle = Math.atan2(cross.dot(uLocal), THREE.MathUtils.clamp(bLanded.dot(bTarget), -1, 1));
-      const qTwist = new THREE.Quaternion().setFromAxisAngle(uLocal, twistAngle + target.twist);
-      rig.upper.quaternion.copy(qTwist).multiply(qSwing).normalize();
-    } else {
-      rig.upper.quaternion.copy(qSwing).normalize();
-    }
-
-    // 2. Elbow quaternion: rotate rest forearm direction cleanly to desired forearm direction
-    const elbowParentWorld = parentWorldQuat.clone().multiply(rig.upper.quaternion);
-    const invElbowParent = elbowParentWorld.invert();
-    const fLocal = fWorld.clone().applyQuaternion(invElbowParent).normalize();
-    rig.elbow.quaternion.setFromUnitVectors(rig.fDirRest, fLocal).normalize();
-
-    // 3. Wrist subtle orientation
-    rig.wrist.rotation.set(target.wx, target.wy, target.wz);
-  }
-
-  private applyCapeDrape(): void {
-    if (this.capeDrapeBones.length === 0) return;
-    this.mesh?.updateMatrixWorld(true);
-    const pWorld = new THREE.Quaternion();
-    const invPWorld = new THREE.Quaternion();
-    const gravityLocal = new THREE.Quaternion();
-    for (let i = 0; i < this.capeDrapeBones.length; i++) {
-      const cb = this.capeDrapeBones[i];
-      cb.parent.getWorldQuaternion(pWorld);
-      invPWorld.copy(pWorld).invert();
-      // Local rotation that restores the cape bone to its natural downward world orientation
-      gravityLocal.copy(invPWorld).multiply(cb.restWorldQuat).normalize();
-      cb.bone.quaternion.copy(cb.restLocalQuat).slerp(gravityLocal, cb.strength);
-    }
-  }
-
   private collectSecondarySwayBones(): void {
     if (!this.mesh || !this.mesh.skeleton) return;
     for (const bone of this.mesh.skeleton.bones) {
@@ -699,54 +344,6 @@ export class PmxPetViewer {
         axis: isRibbon ? 'z' : 'x'
       });
     }
-  }
-
-  public setViewMode(mode: ViewMode): void {
-    this.viewMode = mode;
-    this.zoomOffset = 0;
-    this.updateCameraTargets();
-  }
-
-  public adjustZoom(deltaY: number): void {
-    this.zoomOffset = THREE.MathUtils.clamp(this.zoomOffset + deltaY * 0.012, -8, 12);
-    this.updateCameraTargets();
-  }
-
-  private updateCameraTargets(snap = false): void {
-    const h = this.modelHeight;
-    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const aspect = Math.max(this.camera.aspect, 0.35);
-
-    if (this.viewMode === 'bust') {
-      const targetY = h * 0.78;
-      const visibleH = h * 0.42;
-      const dist = visibleH / (2 * Math.tan(fovRad / 2));
-      this.cameraTargetLook.set(0, targetY, 0);
-      this.cameraTargetPos.set(0, targetY + h * 0.01, Math.max(4, dist + this.zoomOffset));
-    } else {
-      const targetY = h * 0.5;
-      const visibleH = h * 1.14;
-      const distForHeight = visibleH / (2 * Math.tan(fovRad / 2));
-      const distForWidth = (h * 0.48) / (2 * Math.tan(fovRad / 2) * aspect);
-      const dist = Math.max(distForHeight, distForWidth);
-      this.cameraTargetLook.set(0, targetY, 0);
-      this.cameraTargetPos.set(0, targetY + h * 0.02, Math.max(6, dist + this.zoomOffset));
-    }
-
-    if (snap) {
-      this.camera.position.copy(this.cameraTargetPos);
-      this.currentLook.copy(this.cameraTargetLook);
-      this.camera.lookAt(this.currentLook);
-    }
-  }
-
-  public setPointer(clientX: number, clientY: number): void {
-    const rect = this.canvas.getBoundingClientRect();
-    const nx = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
-    const ny = -(((clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1);
-    this.mouseGazeX = THREE.MathUtils.clamp(nx, -1, 1);
-    this.mouseGazeY = THREE.MathUtils.clamp(ny, -1, 1);
-    this.lastMouseTime = performance.now();
   }
 
   private rebuildExpressionMapForModel(): void {
@@ -779,6 +376,504 @@ export class PmxPetViewer {
 
     this.activeExprPresets = next;
     this.activeManagedMorphs = ALL_MANAGED_NON_VOWEL_MORPHS.filter((m) => has(m));
+  }
+}
+
+export class PmxPetViewer extends PmxRig {
+  private vectors = Array.from({length:21},()=>new THREE.Vector3());
+  private quats = Array.from({length:8},()=>new THREE.Quaternion());
+  private scheduler = new RenderScheduler();
+  private outfits = new OutfitLoader<PmxRig>();
+  private ratio = 0;
+  private ray = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+
+  // Sample the composited alpha only after drawing. A full skinned triangle
+  // raycast is reserved for clicks, never every forwarded desktop mouse move.
+  private pixel = new Uint8Array(4);
+  private hoverX = 0;
+  private hoverY = 0;
+  private onHover?: (hit:boolean)=>void;
+  sampleHover(x:number,y:number, callback:(hit:boolean)=>void) {
+    this.onHover = undefined;
+    if (!this.rendering || !this.isPointOverCharacter(x,y)) { callback(false); return; }
+    this.hoverX = x;
+    this.hoverY = y;
+    this.onHover = callback;
+  }
+  private draw() {
+    this.renderer.render(this.scene,this.camera);
+    const callback = this.onHover;
+    if (!callback) return;
+    this.onHover = undefined;
+    const gl = this.renderer.getContext();
+    const rect = this.canvas.getBoundingClientRect();
+    const x = Math.floor((this.hoverX-rect.left)*gl.drawingBufferWidth/rect.width);
+    const y = gl.drawingBufferHeight-1-Math.floor((this.hoverY-rect.top)*gl.drawingBufferHeight/rect.height);
+    if (x<0 || y<0 || x>=gl.drawingBufferWidth || y>=gl.drawingBufferHeight) { callback(false); return; }
+    gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,this.pixel);
+    callback(this.pixel[3]>4);
+  }
+
+  hitTest(x:number,y:number) {
+    if (!this.mesh || !this.isPointOverCharacter(x,y)) return false;
+    const rect = this.canvas.getBoundingClientRect();
+    this.ndc.set((x-rect.left)/rect.width*2-1, 1-(y-rect.top)/rect.height*2);
+    this.ray.setFromCamera(this.ndc,this.camera);
+    // SkinnedMesh caches its first bounding sphere. Refresh it from the current
+    // pose envelope in local space so moving sleeves remain selectable.
+    if (!this.mesh.boundingSphere) this.mesh.boundingSphere = new THREE.Sphere();
+    this.frameBounds.getBoundingSphere(this.mesh.boundingSphere);
+    this.mesh.boundingSphere.center.sub(this.mesh.position);
+    return this.ray.intersectObject(this.mesh,false).some(hit => {
+      const mat = Array.isArray(this.mesh!.material) ? this.mesh!.material[hit.face?.materialIndex ?? 0] : this.mesh!.material;
+      return mat?.visible && mat.opacity > .01;
+    });
+  }
+
+  private updateRatio(now:number) {
+    const dpr = this.scheduler.dpr(window.innerWidth,window.innerHeight,window.devicePixelRatio || 1,now);
+    if (this.ratio !== dpr) {
+      this.renderer.setPixelRatio(dpr);
+      this.ratio = dpr;
+    }
+  }
+  private canvas: HTMLCanvasElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private hemiLight: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
+  private clock = new THREE.Clock();
+  private loader: MMDLoader;
+  private animationLoader?: MMDLoader;
+
+  private modelGroup = new THREE.Group();
+
+  private vmdHelper: MMDAnimationHelper | null = null;
+  private ikControlledBones = new Set<string>(['左足', '右足', '左ひざ', '右ひざ', '左足首', '右足首']);
+
+  private smoothLeftArm: ArmPoseTarget = { tx: 0.25, ty: -0.92, tz: 0.08, px: 0.35, py: -0.35, pz: -0.87, twist: 0.0, wx: 0, wy: 0, wz: 0 };
+  private smoothRightArm: ArmPoseTarget = { tx: -0.23, ty: -0.91, tz: 0.11, px: -0.35, py: -0.35, pz: -0.87, twist: 0.0, wx: 0, wy: 0, wz: 0 };
+
+  private musicBeat = 0;
+  private musicEnergy = 0;
+  private musicSide = 0;
+
+  // VMD AnimationMixer playback
+
+  private vmdClipCache = new Map<string, THREE.AnimationClip>();
+  private currentVmdAction: THREE.AnimationAction | null = null;
+  private vmdActive = false;
+  private vmdTimeLeft = 0;
+  private vmdFiles: VmdFileEntry[] = [];
+  private vmdLoading = false;
+  private onVmdStateChange?: (playingName: string | null) => void;
+
+  private viewMode: ViewMode = 'full';
+
+  private projVec = new THREE.Vector3();
+  private cameraTargetPos = new THREE.Vector3(0, 10, 26);
+  private currentLook = new THREE.Vector3(0, 9, 0);
+
+  private frameBounds = new THREE.Box3();
+
+  private rendering = false;
+  private elapsed = 0;
+  private snapCamera = true;
+
+  // Gaze & autonomous gaze wandering
+  private mouseGazeX = 0;
+  private mouseGazeY = 0;
+  private lastMouseTime = 0;
+  private autoGazeX = 0;
+  private autoGazeY = 0;
+  private nextAutoGazeIn = 3.0;
+  private gazeX = 0;
+  private gazeY = 0;
+  private prevGazeX = 0;
+  private headVelX = 0;
+
+  // Autonomous behavior state machine
+  private autoBehavior = true;
+  private idleStance: IdleStance = 'relaxedL';
+  private nextStanceIn = 14;
+  private activeMotion: MotionId = 'none';
+  private motionElapsed = 0;
+  private motionDuration = 1;
+  private nextAutoActionIn = 9;
+  private tempExpression: ExpressionId | null = null;
+  private tempExprRemaining = 0;
+  private nextTempExprIn = 14;
+
+  // Smoothed bone offset accumulator
+  private smoothOffsets = new Map<string, { x: number; y: number; z: number }>();
+
+  // Blinking
+  private nextBlinkIn = 2.4;
+  private blinkElapsed = -1;
+  private readonly blinkDuration = 0.26;
+
+  // Expression blending
+  private currentExpression: ExpressionId = 'normal';
+  private morphWeights = new Map<string, number>();
+
+  // Lip-sync
+  private lipSync: LipSyncFrame = { level: 0, low: 0, mid: 0, high: 0 };
+  private talkActivity = 0;
+  private smoothVowelA = 0;
+  private smoothVowelI = 0;
+  private smoothVowelU = 0;
+  private smoothVowelO = 0;
+
+  private rafId = 0;
+
+  constructor(canvas: HTMLCanvasElement, onVmdStateChange?: (playingName: string | null) => void) {
+    super();
+    this.canvas = canvas;
+    this.onVmdStateChange = onVmdStateChange;
+
+    const manager = new THREE.LoadingManager();
+    manager.addHandler(/\.tga$/i, new TGALoader(manager));
+    this.loader = new MMDLoader(manager);
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      premultipliedAlpha: false,
+      powerPreference: 'high-performance'
+    });
+    this.updateRatio(performance.now());
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.scene = new THREE.Scene();
+    this.scene.add(this.modelGroup);
+
+    this.camera = new THREE.PerspectiveCamera(28, 1, 0.1, 200);
+    this.camera.position.copy(this.cameraTargetPos);
+    this.camera.lookAt(this.currentLook);
+
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8d8ee, 1.35);
+    this.hemiLight.position.set(0, 25, 0);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xfffaf4, 0.95);
+    this.keyLight.position.set(8, 18, 16);
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight(0xdce8ff, 0.45);
+    this.rimLight.position.set(-10, 14, -12);
+    this.scene.add(this.rimLight);
+
+    this.resize();
+    window.addEventListener('resize', this.onResize);
+  }
+
+  public setRendering(enabled: boolean): void {
+    if (this.rendering === enabled) return;
+    this.rendering = enabled;
+    if (!enabled) {
+      this.onHover = undefined;
+      cancelAnimationFrame(this.rafId);
+      this.clock.stop();
+      return;
+    }
+    this.clock.start();
+    this.scheduler.reset();
+    this.resize();
+    this.animate();
+  }
+
+  private onResize = () => { this.scheduler.resize(performance.now()); this.resize(); };
+
+  public resize(): void {
+    const w = Math.max(window.innerWidth, 1);
+    const h = Math.max(window.innerHeight, 1);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    if (this.rendering) { this.updateRatio(performance.now()); this.renderer.setSize(w, h, false); }
+    this.snapCamera = true;
+  }
+
+  async preparePmx(winPath:string) {
+    this.scheduler.wake(performance.now());
+    await this.outfits.prepare(
+      ()=>loadOutfit(this.loader,windowsPathToPetUrl(winPath)),
+      async mesh=>{
+        const rig = new PmxRig();
+        rig.initialize(mesh);
+        // Compile against the existing lights without adding the candidate to the visible scene.
+        if (this.rendering && this.renderer.compileAsync) {
+          await this.renderer.compileAsync(mesh,this.camera,this.scene);
+        }
+        return rig;
+      },this.resources);
+  }
+
+  rollbackPmx() { this.outfits.rollback(this.resources); }
+
+  commitPmx() {
+    const next = this.outfits.take();
+    if (!next) return;
+    this.stopVmd();
+    this.vmdClipCache.clear();
+    this.morphWeights.clear();
+    const old = this.resources;
+    Object.assign(this,next);
+    this.modelGroup.add(this.mesh!);
+    this.snapCamera = true;
+    this.frameModel(0);
+    old?.dispose(this.resources);
+    this.scheduler.wake(performance.now());
+  }
+
+  async loadPmx(winPath:string) {
+    await this.preparePmx(winPath);
+    this.commitPmx();
+    return {morphCount:Object.keys(this.morphDict).length,boneCount:this.boneMap.size};
+  }
+
+  public setAutoBehavior(enabled: boolean): void {
+    this.autoBehavior = enabled;
+    if (!enabled) {
+      this.tempExpression = null;
+      this.tempExprRemaining = 0;
+      this.idleStance = 'relaxedL';
+    }
+  }
+
+  public setVmdLibrary(files: VmdFileEntry[]): void {
+    this.vmdFiles = files.slice();
+  }
+
+  public async playRandomVmd(maxDurationSec = 14): Promise<string | null> {
+    if (!this.mesh || this.vmdFiles.length === 0 || this.vmdLoading) return null;
+    const pick = this.vmdFiles[Math.floor(Math.random() * this.vmdFiles.length)];
+    const ok = await this.playVmd(pick.path, pick.name, maxDurationSec);
+    return ok ? pick.name : null;
+  }
+
+  public async playVmd(winPath: string, displayName?: string, maxDurationSec = 18): Promise<boolean> {
+    if (!this.mesh || !this.mixer || this.vmdLoading) return false;
+    const owner = this.mesh;
+    this.vmdLoading = true;
+    try {
+      let clip = this.vmdClipCache.get(winPath);
+      if (!clip) {
+        const url = windowsPathToPetUrl(winPath);
+        clip = await new Promise<THREE.AnimationClip>((resolve, reject) => {
+          (this.animationLoader ??= new MMDLoader()).loadAnimation(
+            url,
+            this.mesh!,
+            (loaded) => resolve(loaded as THREE.AnimationClip),
+            undefined,
+            (err) => reject(err)
+          );
+        });
+        if (this.mesh !== owner) return false;
+        this.vmdClipCache.set(winPath, clip);
+      }
+
+      this.stopVmd(true);
+      this.activeMotion = 'none';
+
+      // Restore clean model rest pose before handing off to official MMDAnimationHelper
+      for (const [name, bone] of this.boneMap.entries()) {
+        const rq = this.restQuat.get(name);
+        if (rq) bone.quaternion.copy(rq);
+        const rp = this.restPos.get(name);
+        if (rp) bone.position.copy(rp);
+      }
+
+      const helper = new MMDAnimationHelper({ afterglow: 0.0 });
+      helper.add(this.mesh, {
+        animation: clip,
+        physics: false
+      });
+      this.vmdHelper = helper;
+      this.vmdActive = true;
+      const clipDur = Math.max(clip.duration || 4, 2.5);
+      this.vmdTimeLeft = Math.min(clipDur, maxDurationSec);
+      this.onVmdStateChange?.(displayName || winPath.split(/[\\/]/).pop() || 'VMD');
+      return true;
+    } catch (err) {
+      console.error('Failed to play VMD:', winPath, err);
+      return false;
+    } finally {
+      this.vmdLoading = false;
+    }
+  }
+
+  public stopVmd(silent = false): void {
+    if (this.vmdHelper && this.mesh) {
+      try {
+        this.vmdHelper.remove(this.mesh);
+      } catch {
+        // ignore
+      }
+      this.vmdHelper = null;
+    }
+    if (this.currentVmdAction) {
+      this.currentVmdAction.stop();
+      this.currentVmdAction = null;
+    }
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+    }
+    const wasActive = this.vmdActive;
+    this.vmdActive = false;
+    this.vmdTimeLeft = 0;
+
+    for (const [name, bone] of this.boneMap.entries()) {
+      const rest = this.restEuler.get(name);
+      if (rest) bone.rotation.copy(rest);
+      const pos = this.restPos.get(name);
+      if (pos) bone.position.copy(pos);
+    }
+    this.smoothOffsets.clear();
+
+    if (wasActive && !silent) {
+      this.onVmdStateChange?.(null);
+    }
+  }
+
+  private solveArmIK(rig: ArmRig | null, target: ArmPoseTarget, overrideWorldTarget?: THREE.Vector3): void {
+    if (!rig || !rig.upper.parent) return;
+
+    const L1 = rig.upperLen;
+    const L2 = rig.lowerLen;
+    const armLen = L1 + L2;
+
+    const sPos = this.vectors[0];
+    rig.upper.getWorldPosition(sPos);
+
+    const parentWorldQuat = this.quats[0];
+    rig.upper.parent.getWorldQuaternion(parentWorldQuat);
+    const invParent = this.quats[6].copy(parentWorldQuat).invert();
+
+    // Desired wrist world position
+    const targetWorld = overrideWorldTarget
+      ? this.vectors[5].copy(overrideWorldTarget)
+      : this.vectors[2].set(
+          sPos.x + target.tx * armLen,
+          sPos.y + target.ty * armLen,
+          sPos.z + target.tz * armLen
+        );
+
+    const dVec = this.vectors[6].copy(targetWorld).sub(sPos);
+    const minDist = Math.abs(L1 - L2) + 0.08 * armLen;
+    const maxDist = armLen * 0.985;
+    const rawDist = dVec.length();
+    const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+    const dir = rawDist > 1e-4 ? dVec.normalize() : this.vectors[3].set(0, -1, 0);
+
+    // Law of cosines for exact elbow bend angle
+    const cosAngle1 = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+    const sinAngle1 = Math.sqrt(Math.max(0, 1 - cosAngle1 * cosAngle1));
+
+    const poleWorld = this.vectors[4].set(target.px, target.py, target.pz);
+    if (poleWorld.lengthSq() < 1e-5) poleWorld.set(rig.side * 0.35, -0.35, -0.87);
+    poleWorld.normalize();
+
+    const bendDir = this.vectors[7].copy(poleWorld).addScaledVector(dir, -poleWorld.dot(dir));
+    if (bendDir.lengthSq() < 1e-5) {
+      bendDir.set(0, 0, -1).addScaledVector(dir, -dir.z);
+    }
+    bendDir.normalize();
+
+    // Exact world elbow position & segment directions
+    const ePos = this.vectors[8].copy(sPos)
+      .addScaledVector(dir, L1 * cosAngle1)
+      .addScaledVector(bendDir, L1 * sinAngle1);
+    const uWorld = this.vectors[9].copy(ePos).sub(sPos).normalize();
+    const fWorld = this.vectors[10].copy(sPos).addScaledVector(dir, d).sub(ePos).normalize();
+
+    // 1. Upper-arm quaternion: swing uDirRest -> uLocal, then twist so back-of-elbow aligns with bendDir
+    const uLocal = this.vectors[11].copy(uWorld).applyQuaternion(invParent).normalize();
+    const poleLocal = this.vectors[12].copy(bendDir).applyQuaternion(invParent).normalize();
+
+    const qSwing = this.quats[1].setFromUnitVectors(rig.uDirRest, uLocal);
+    const bLanded = this.vectors[13].copy(rig.bRest).applyQuaternion(qSwing);
+    bLanded.addScaledVector(uLocal, -bLanded.dot(uLocal)).normalize();
+
+    const bTarget = this.vectors[14].copy(poleLocal).addScaledVector(uLocal, -poleLocal.dot(uLocal));
+    if (bTarget.lengthSq() > 1e-5) {
+      bTarget.normalize();
+      const cross = this.vectors[1].crossVectors(bLanded, bTarget);
+      const twistAngle = Math.atan2(cross.dot(uLocal), THREE.MathUtils.clamp(bLanded.dot(bTarget), -1, 1));
+      const qTwist = this.quats[2].setFromAxisAngle(uLocal, twistAngle + target.twist);
+      rig.upper.quaternion.copy(qTwist).multiply(qSwing).normalize();
+    } else {
+      rig.upper.quaternion.copy(qSwing).normalize();
+    }
+
+    // 2. Elbow quaternion: rotate rest forearm direction cleanly to desired forearm direction
+    const elbowParentWorld = this.quats[7].copy(parentWorldQuat).multiply(rig.upper.quaternion);
+    const invElbowParent = elbowParentWorld.invert();
+    const fLocal = this.vectors[15].copy(fWorld).applyQuaternion(invElbowParent).normalize();
+    rig.elbow.quaternion.setFromUnitVectors(rig.fDirRest, fLocal).normalize();
+
+    // 3. Wrist subtle orientation
+    rig.wrist.rotation.set(target.wx, target.wy, target.wz);
+  }
+
+  private applyCapeDrape(): void {
+    if (this.capeDrapeBones.length === 0) return;
+
+    const pWorld = this.quats[3];
+    const invPWorld = this.quats[4];
+    const gravityLocal = this.quats[5];
+    for (let i = 0; i < this.capeDrapeBones.length; i++) {
+      const cb = this.capeDrapeBones[i];
+      cb.parent.getWorldQuaternion(pWorld);
+      invPWorld.copy(pWorld).invert();
+      // Local rotation that restores the cape bone to its natural downward world orientation
+      gravityLocal.copy(invPWorld).multiply(cb.restWorldQuat).normalize();
+      cb.bone.quaternion.copy(cb.restLocalQuat).slerp(gravityLocal, cb.strength);
+    }
+  }
+
+  public setViewMode(mode: ViewMode): void {
+    this.viewMode = mode;
+  }
+
+  public resetFraming(): void {
+    this.snapCamera = true;
+  }
+
+  private frameModel(dt: number): void {
+    if (!this.measurePose) return;
+    const bounds = this.frameBounds.copy(this.restBounds).union(this.measurePose());
+    for (let i=0;i<this.hitCorners.length;i++) {
+      this.hitCorners[i].set(i&4 ? bounds.max.x : bounds.min.x, i&2 ? bounds.max.y : bounds.min.y, i&1 ? bounds.max.z : bounds.min.z);
+    }
+    const fit = framing(bounds, this.viewMode, window.innerWidth, window.innerHeight, this.camera.fov);
+    const alpha = this.snapCamera ? 1 : 1 - Math.exp(-dt * 7);
+    this.snapCamera = false;
+    const position = this.camera.position;
+    this.cameraTargetPos.set(fit.x,fit.y,fit.z);
+    position.lerp(this.cameraTargetPos,alpha);
+    // Back off immediately for expanding poses. Ease back in only within the safe frustum.
+    const extra = Math.abs(position.x - fit.x) / fit.sideSlope;
+    position.z = Math.max(position.z, fit.z + extra);
+    const depth = position.z - fit.front;
+    position.y = THREE.MathUtils.clamp(position.y, fit.maxY - depth * fit.topSlope, fit.minY + depth * fit.bottomSlope);
+    this.currentLook.set(position.x,position.y,0);
+    this.camera.lookAt(this.currentLook);
+    this.camera.updateMatrixWorld();
+  }
+
+  public setPointer(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
+    const ny = -(((clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1);
+    this.mouseGazeX = THREE.MathUtils.clamp(nx, -1, 1);
+    this.mouseGazeY = THREE.MathUtils.clamp(ny, -1, 1);
+    this.lastMouseTime = performance.now();
+    if (this.isPointOverCharacter(clientX,clientY)) this.scheduler.engage(this.lastMouseTime);
   }
 
   public setLighting(cfg: LightingConfig): void {
@@ -820,7 +915,7 @@ export class PmxPetViewer {
 
   public isPointOverCharacter(clientX: number, clientY: number): boolean {
     const b = this.getCharacterScreenBounds();
-    if (!b) return true;
+    if (!b) return false;
     return clientX >= b.minX && clientX <= b.maxX && clientY >= b.minY && clientY <= b.maxY;
   }
 
@@ -856,6 +951,7 @@ export class PmxPetViewer {
   }
 
   public playMotion(motion: MotionId): void {
+    this.scheduler.wake(performance.now());
     if (this.vmdActive) this.stopVmd();
     if (motion === 'none') {
       this.activeMotion = 'none';
@@ -909,15 +1005,16 @@ export class PmxPetViewer {
     this.playMotion(next);
   }
 
-  private animate = (): void => {
+  private animate = (timestamp?:number): void => {
+    if (!this.rendering) return;
     this.rafId = requestAnimationFrame(this.animate);
+    const now = timestamp ?? performance.now();
+    const active = this.activeMotion !== 'none' || this.vmdActive || this.lipSync.level > .01 ||
+      this.musicEnergy > .01 || this.outfits.switching;
+    if (timestamp !== undefined && !this.scheduler.due(now,active)) return;
+    this.updateRatio(now);
     const dt = Math.min(this.clock.getDelta(), 0.05);
-    const t = this.clock.elapsedTime;
-
-    const camLerp = 1 - Math.exp(-dt * 7);
-    this.camera.position.lerp(this.cameraTargetPos, camLerp);
-    this.currentLook.lerp(this.cameraTargetLook, camLerp);
-    this.camera.lookAt(this.currentLook);
+    const t = this.elapsed += dt;
 
     if (this.mesh) {
     // Official MMDAnimationHelper handles VMD with full PMX IK + Grant accurately
@@ -940,7 +1037,8 @@ export class PmxPetViewer {
       }
 
       this.updateLipSyncOnly(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.frameModel(dt);
+      this.draw();
       return;
     }
 
@@ -1381,7 +1479,7 @@ export class PmxPetViewer {
       const centerRestPos = this.restPos.get('センター');
       if (centerBone && centerRestPos) {
         centerBone.position.lerp(
-          new THREE.Vector3(centerRestPos.x + centerDx, centerRestPos.y + centerDy, centerRestPos.z),
+          this.vectors[18].set(centerRestPos.x + centerDx, centerRestPos.y + centerDy, centerRestPos.z),
           1 - Math.exp(-dt * 12)
         );
       }
@@ -1405,25 +1503,24 @@ export class PmxPetViewer {
       }
 
       // 5.5. Smoothly solve Left & Right 2-bone analytical arm IK + sleeve-cape gravity drape
-      this.mesh.updateMatrixWorld(true);
       lerpArm(this.smoothLeftArm, leftArmTarget, boneLerp);
       lerpArm(this.smoothRightArm, rightArmTarget, boneLerp);
 
       if (rightWorldBlend > 0.01 && this.rightArmRig) {
         const headBone = this.boneMap.get('頭');
         if (headBone) {
-          const headPos = new THREE.Vector3();
-          const sPos = new THREE.Vector3();
+          const headPos = this.vectors[16];
+          const sPos = this.vectors[17];
           headBone.getWorldPosition(headPos);
           this.rightArmRig.upper.getWorldPosition(sPos);
           const armLen = this.rightArmRig.upperLen + this.rightArmRig.lowerLen;
           // Place wrist just below & in front of mouth so fingertips gently cover her yawn
-          const mouthWristTarget = new THREE.Vector3(
+          const mouthWristTarget = this.vectors[19].set(
             headPos.x - 0.05 * armLen,
             headPos.y - 0.02 * armLen,
             headPos.z + 0.28 * armLen
           );
-          const curRightWorld = new THREE.Vector3(
+          const curRightWorld = this.vectors[20].set(
             sPos.x + this.smoothRightArm.tx * armLen,
             sPos.y + this.smoothRightArm.ty * armLen,
             sPos.z + this.smoothRightArm.tz * armLen
@@ -1493,7 +1590,8 @@ export class PmxPetViewer {
       this.updateLipSyncOnly(dt, targetPreset['あ'] ?? 0, Math.max(targetPreset['お'] ?? 0, yawnMouth));
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.frameModel(dt);
+    this.draw();
   };
 
   private solveIkAndGrants(): void {
@@ -1571,8 +1669,13 @@ export class PmxPetViewer {
   }
 
   public dispose(): void {
-    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.onResize);
+    this.setRendering(false);
     this.stopVmd(true);
+    this.rollbackPmx();
+    this.resources?.dispose();
+    this.vmdClipCache.clear();
+    Object.assign(this,new PmxRig());
     this.renderer.dispose();
   }
 }
