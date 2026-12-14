@@ -300,6 +300,7 @@ function syncWindows(fade = false) {
   publish();
   refreshTray();
 }
+let gameModeStripTimers = [];
 function applyGameMode(enabled) {
   state.gameMode = enabled;
   state.controlVisible = !enabled;
@@ -311,6 +312,14 @@ function applyGameMode(enabled) {
   } else {
     // Resume forwarded motion until the stage confirms a hit.
     petWindow.setIgnoreMouseEvents(true, {forward:true});
+  }
+  if (process.platform === 'win32') {
+    for (const id of gameModeStripTimers) clearTimeout(id);
+    gameModeStripTimers = [100, 450].map(delay =>
+      setTimeout(() => {
+        if (petWindow && !petWindow.isDestroyed()) void stripWin32Caption([petWindow]);
+      }, delay)
+    );
   }
 }
 function persist(patch) {
