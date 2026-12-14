@@ -472,6 +472,7 @@ export class PmxPetViewer extends PmxRig {
   private onVmdStateChange?: (playingName: string | null) => void;
 
   private viewMode: ViewMode = 'full';
+  private viewTransition = 0;
 
   private projVec = new THREE.Vector3();
   private cameraTargetPos = new THREE.Vector3(0, 10, 26);
@@ -837,7 +838,11 @@ export class PmxPetViewer extends PmxRig {
   }
 
   public setViewMode(mode: ViewMode): void {
-    this.viewMode = mode;
+    if (this.viewMode !== mode) {
+      this.viewMode = mode;
+      this.viewTransition = 0.45;
+      this.scheduler.engage(performance.now());
+    }
   }
 
   public resetFraming(): void {
@@ -851,16 +856,24 @@ export class PmxPetViewer extends PmxRig {
       this.hitCorners[i].set(i&4 ? bounds.max.x : bounds.min.x, i&2 ? bounds.max.y : bounds.min.y, i&1 ? bounds.max.z : bounds.min.z);
     }
     const fit = framing(bounds, this.viewMode, window.innerWidth, window.innerHeight, this.camera.fov);
-    const alpha = this.snapCamera ? 1 : 1 - Math.exp(-dt * 7);
+    const transitioning = this.viewTransition > 0;
+    if (transitioning) {
+      this.viewTransition = Math.max(0, this.viewTransition - dt);
+      this.scheduler.engage(performance.now());
+    }
+    const alpha = this.snapCamera ? 1 : 1 - Math.exp(-dt * (transitioning ? 9.5 : 7));
     this.snapCamera = false;
     const position = this.camera.position;
     this.cameraTargetPos.set(fit.x,fit.y,fit.z);
     position.lerp(this.cameraTargetPos,alpha);
-    // Back off immediately for expanding poses. Ease back in only within the safe frustum.
-    const extra = Math.abs(position.x - fit.x) / fit.sideSlope;
-    position.z = Math.max(position.z, fit.z + extra);
-    const depth = position.z - fit.front;
-    position.y = THREE.MathUtils.clamp(position.y, fit.maxY - depth * fit.topSlope, fit.minY + depth * fit.bottomSlope);
+    // During view-mode zoom transition, let the camera smoothly zoom in & out without snapping.
+    if (!transitioning) {
+      // Back off immediately for expanding poses. Ease back in only within the safe frustum.
+      const extra = Math.abs(position.x - fit.x) / fit.sideSlope;
+      position.z = Math.max(position.z, fit.z + extra);
+      const depth = position.z - fit.front;
+      position.y = THREE.MathUtils.clamp(position.y, fit.maxY - depth * fit.topSlope, fit.minY + depth * fit.bottomSlope);
+    }
     this.currentLook.set(position.x,position.y,0);
     this.camera.lookAt(this.currentLook);
     this.camera.updateMatrixWorld();

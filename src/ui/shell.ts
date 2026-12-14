@@ -81,7 +81,7 @@ export const shell = `
       <nav id="settings-nav"><button data-text="外観"></button><button data-text="AI会話"></button><button data-text="音声"></button><button data-text="通知"></button></nav>
       <section><h3 data-text="外観と言語"></h3>
       <label class="row"><span class="label" data-text="テーマ"></span><select class="input" id="theme"><option value="snow" data-text="フライトスノー"></option><option value="cosmos" data-text="藍色の宇宙"></option></select></label>
-      <label class="row"><span class="label" data-text="表示言語"></span><select class="input" id="ui-lang"><option value="zh">中文</option><option value="ja">日本語</option><option value="en">English</option><option value="ko">한국어</option></select></label>
+      <label class="row"><span class="label" data-text="表示言語"></span><select class="input" id="ui-lang"><option value="ja">日本語</option><option value="zh">中文</option><option value="en">English</option><option value="ko">한국어</option></select></label>
       <label class="row"><span class="label" data-text="中国語表記"></span><select class="input" id="script"><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option></select></label>
       ${sizeControl}
       <div class="row">

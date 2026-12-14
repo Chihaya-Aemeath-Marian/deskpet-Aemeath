@@ -38,6 +38,7 @@ const api = {
   audioCacheStats: () => ipcRenderer.invoke('audio-cache-stats'),
   audioCacheCleanup: (clearAll) => ipcRenderer.invoke('audio-cache-cleanup', clearAll),
   farewellDone: () => ipcRenderer.send('farewell-done'),
+  hideControls: () => ipcRenderer.send('hide-controls'),
   hideWindow: () => ipcRenderer.send('hide-window'),
   onResizeSaved: (cb) => ipcRenderer.on('resize-saved', (_event, ok) => cb(ok)),
 

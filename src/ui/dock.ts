@@ -2,19 +2,13 @@ import { icon } from './icons';
 
 const items = [
   ['tab-talk','talk','話す'], ['tab-expr','expr','表情'], ['tab-history','history','履歴'],
-  ['btn-view','view','視点'], ['pet-toggle','eye','人物を隠す'], ['tab-settings','settings','設定'], ['more','more','その他']
+  ['btn-view','view','全身'], ['pet-toggle','eye','人物を隠す'], ['tab-settings','settings','設定']
 ] as const;
 
 export const dock = `
   <div id="pill-bar" class="ui-pill">
     <button id="dock-handle" data-title="ドラッグで移動、ダブルクリックで人物のそばに戻す"></button>
     ${items.map(([id,name,key]) => `<button id="${id}" class="btn pill-btn" data-title="${key}">${icon(name)}<span data-text="${key}"></span></button>`).join('')}
-    <div id="extras" hidden>
-      <button class="btn" id="btn-size-down" data-title="縮小">−</button>
-      <button class="btn" id="btn-size-up" data-title="拡大">＋</button>
-      <button class="btn" id="btn-game-mode" aria-pressed="false"><span data-text="gameMode"></span> <kbd>Alt+Shift+G</kbd></button>
-      <button class="btn" id="btn-hide-ui" data-text="トレイに隠す" title="Alt+Shift+H"></button>
-    </div>
   </div>`;
 
 

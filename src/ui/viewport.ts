@@ -55,8 +55,10 @@ export function controlsFor(config:PetConfig,save:(patch: Partial<PetConfig>, no
   document.querySelectorAll<HTMLButtonElement>('.size-preset').forEach(btn => {
     btn.onclick = () => update(Number(btn.dataset.scale));
   });
-  document.getElementById('btn-size-down')!.onclick = () => update(target - 10);
-  document.getElementById('btn-size-up')!.onclick = () => update(target + 10);
+  const sizeDown = document.getElementById('btn-size-down');
+  const sizeUp = document.getElementById('btn-size-up');
+  if (sizeDown) sizeDown.onclick = () => update(target - 10);
+  if (sizeUp) sizeUp.onclick = () => update(target + 10);
 
   return {label};
 }
@@ -124,7 +126,10 @@ export function viewport(canvas:HTMLCanvasElement, viewer:PmxPetViewer, config:P
   function setView(mode: ViewMode) {
     const factor = mode === 'bust' ? 8.4 : 4.2;
     if (factor !== desiredWidth) {
+      // Snap transparent window width in a single step to avoid per-frame
+      // ±1px Windows setBounds rounding jitter; the 3D camera eases smoothly!
       desiredWidth = factor;
+      widthFactor = factor;
       update(target);
     }
   }

@@ -7,11 +7,11 @@ import type { LanguageCode } from '../types';
 const messages = { ja, zh, ko, en };
 export type Key = keyof typeof ja;
 export const languages = {
-  zh: {short:'中文', bcp47:'zh-CN'}, ja:{short:'日本語', bcp47:'ja-JP'},
-  en: {short:'English', bcp47:'en-US'}, ko:{short:'한국어', bcp47:'ko-KR'}
+  ja: {short:'日本語', bcp47:'ja-JP'}, zh: {short:'中文', bcp47:'zh-CN'},
+  en: {short:'English', bcp47:'en-US'}, ko: {short:'한국어', bcp47:'ko-KR'}
 };
 export function t(key: Key): string {
-  return messages[document.documentElement.lang as LanguageCode]?.[key] ?? zh[key];
+  return messages[document.documentElement.lang as LanguageCode]?.[key] ?? ja[key];
 }
 
 export function localize(lang: LanguageCode) {

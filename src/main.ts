@@ -436,7 +436,13 @@ async function bootstrap() {
   // View mode & window size
   let viewMode: ViewMode = config.viewMode || 'full';
   const syncViewBtn = () => {
-    btnView.title = t('視点') + ' · ' + t(viewMode === 'full' ? '全身' : 'バスト');
+    const viewKey = viewMode === 'full' ? '全身' : 'バスト';
+    const labelEl = btnView.querySelector('span');
+    if (labelEl) {
+      labelEl.dataset.text = viewKey;
+      labelEl.textContent = t(viewKey);
+    }
+    btnView.title = t('視点') + ' · ' + t(viewKey);
     btnView.setAttribute('aria-label', btnView.title);
     btnView.classList.toggle('active', viewMode === 'bust');
     api.stage({type:'setViewMode',args:[viewMode]});
@@ -821,7 +827,7 @@ async function bootstrap() {
   });
 
   btnLangQuick.addEventListener('click', async () => {
-    const order: LanguageCode[] = ['zh', 'ja', 'en', 'ko'];
+    const order: LanguageCode[] = ['ja', 'zh', 'en', 'ko'];
     const nextLang = order[(order.indexOf(config.activeLang || 'ja') + 1) % order.length];
     flushEditingProfileToDraft();
     editingLang = nextLang;
@@ -1421,9 +1427,11 @@ async function bootstrap() {
   const theme = document.querySelector<HTMLSelectElement>('#theme')!;
   const langSelect = document.querySelector<HTMLSelectElement>('#ui-lang')!;
   const script = document.querySelector<HTMLSelectElement>('#script')!;
+  const scriptRow = script.closest<HTMLElement>('.row')!;
   theme.value = config.theme;
   script.value = config.zhScript;
   langSelect.value = config.uiLang;
+  scriptRow.style.display = config.uiLang === 'zh' ? '' : 'none';
   theme.onchange = async () => {
     document.documentElement.dataset.theme = theme.value;
     if (!await save({theme:theme.value as PetConfig['theme']})) {
@@ -1433,6 +1441,7 @@ async function bootstrap() {
   };
   function updateLanguage(lang: LanguageCode) {
     localize(lang);
+    scriptRow.style.display = lang === 'zh' ? '' : 'none';
     controls.label();
     syncAutoBtn();
     syncModeUI();
@@ -1509,7 +1518,6 @@ async function bootstrap() {
       showBubble(t(state.gameMode ? 'gameModeOn' : 'gameModeOff'), state.gameMode ? 3400 : 2400);
     }
     config.gameMode = state.gameMode;
-    document.getElementById('btn-game-mode')!.setAttribute('aria-pressed', String(state.gameMode));
     config.petHidden = state.petHidden;
     config.alwaysOnTop = state.alwaysOnTop;
     controls.label();

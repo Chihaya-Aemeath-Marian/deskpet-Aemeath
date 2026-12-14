@@ -8,7 +8,7 @@
   transition:background-color .2s, border-color .2s, color .2s;
 }
 .ui-pill {
-  pointer-events:auto; position:relative; display:grid; grid-template-columns:repeat(7,minmax(0,1fr));
+  pointer-events:auto; position:relative; display:grid; grid-template-columns:repeat(6,minmax(0,1fr));
   width:min(100%,406px); padding:16px 5px 5px; border-radius:22px; gap:2px;
 }
 .pill-btn {

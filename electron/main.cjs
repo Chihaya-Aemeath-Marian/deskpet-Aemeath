@@ -266,8 +266,12 @@ function cleanupAudioCache(clearAll = false) {
 }
 
 const {visibility, stageConfig, dockBounds, characterMenu} = require('./windows.cjs');
+const {startFullscreenWatch} = require('./fullscreen-watch.cjs');
 let petWindow, controlWindow;
 const state = {version:0, gameMode:false, appHidden:false, controlVisible:true, petHidden:false, alwaysOnTop:true};
+let manualGameMode = false;
+let autoGameMode = false;
+let stopFullscreenWatch = () => {};
 let hideTimer;
 let stageReady = false;
 const pendingCommands = [];
@@ -299,11 +303,11 @@ function syncWindows(fade = false) {
 function applyGameMode(enabled) {
   state.gameMode = enabled;
   state.controlVisible = !enabled;
-  petWindow.setFocusable(!enabled);
+  // petWindow stays focusable:false permanently so clicking it + clicking elsewhere never triggers WM_NCACTIVATE!
   controlWindow.setFocusable(!enabled);
   if (enabled) {
     petWindow.setIgnoreMouseEvents(true);
-    if (petWindow.isFocused()) petWindow.blur();
+    if (controlWindow.isFocused()) controlWindow.blur();
   } else {
     // Resume forwarded motion until the stage confirms a hit.
     petWindow.setIgnoreMouseEvents(true, {forward:true});
@@ -319,7 +323,11 @@ function persist(patch) {
     state.petHidden = cfg.petHidden;
     if (state.petHidden && !state.gameMode) state.controlVisible = true;
   }
-  if ('gameMode' in patch && cfg.gameMode !== state.gameMode) applyGameMode(cfg.gameMode);
+  if ('gameMode' in patch) {
+    manualGameMode = Boolean(cfg.gameMode);
+    autoGameMode = false;
+    if (cfg.gameMode !== state.gameMode) applyGameMode(cfg.gameMode);
+  }
   if ('petHidden' in patch || 'gameMode' in patch) {
     syncWindows('petHidden' in patch);
   } else {
@@ -609,22 +617,28 @@ function guardWindowFrame(win) {
     immediateFrames.add(win);
     recheck();
   };
+  const checkAll = () => {
+    for (const w of [petWindow, controlWindow]) {
+      if (w && !w.isDestroyed()) delayedFrames.add(w);
+    }
+    clearTimeout(frameTimer);
+    frameTimer = setTimeout(() => {
+      for (const pending of delayedFrames) immediateFrames.add(pending);
+      delayedFrames.clear();
+      void flushFrameChecks();
+    }, 80);
+  };
   win.once('ready-to-show', check);
   win.on('show', check);
   win.on('restore', check);
-  win.on('focus', check);
-  win.on('blur', check);
-  // Native activation can repaint the caption without changing GWL_STYLE.
-  // Do not feed notifications from our own FRAMECHANGED back into the helper.
-  win.hookWindowMessage(0x0086 /* WM_NCACTIVATE */, () => {
-    if (!checkingFrames?.has(win)) recheck();
-  });
-  // Ignore GWL_EXSTYLE changes from mouse pass-through and topmost toggles.
+  win.on('blur', checkAll);
+  // Only re-strip if GWL_STYLE actually changed.
   win.hookWindowMessage(0x007D /* WM_STYLECHANGED */, wParam => {
-    if (wParam.readInt32LE() === -16 /* GWL_STYLE */) recheck();
+    if (!checkingFrames?.has(win) && wParam.readInt32LE() === -16 /* GWL_STYLE */) recheck();
   });
 }
 
+let resizeStripTimer;
 function resizeWindowAnchored(win, nextW, nextH) {
   if (!win) return;
   const bounds = win.getBounds();
@@ -634,6 +648,10 @@ function resizeWindowAnchored(win, nextW, nextH) {
   });
   win.setBounds(anchoredBounds(bounds, nextW, nextH, display.workArea));
   queueBounds(win);
+  if (process.platform === 'win32') {
+    clearTimeout(resizeStripTimer);
+    resizeStripTimer = setTimeout(() => { if (!win.isDestroyed()) void stripWin32Caption([win]); }, 80);
+  }
 }
 
 function createWindow() {
@@ -654,7 +672,6 @@ function createWindow() {
     icon: fs.existsSync(ICON_ICO) ? ICON_ICO : ICON_PNG,
     transparent: true,
     frame: false,
-    thickFrame: false,
     roundedCorners: false,
     autoHideMenuBar: true,
     hasShadow: false,
@@ -675,7 +692,7 @@ function createWindow() {
     const saved = {x:cfg.controlX,y:cfg.controlY,width:460,height:640};
     Object.assign(dock, anchoredBounds(saved,460,640,screen.getDisplayMatching(saved).workArea));
   }
-  petWindow = new BrowserWindow({...options, ...initial, show:false, skipTaskbar: true});
+  petWindow = new BrowserWindow({...options, ...initial, show:false, skipTaskbar: true, focusable: false});
   controlWindow = new BrowserWindow({...options, ...dock, show:false, skipTaskbar: false,
     // The audio analyser drives the visible stage even if the Dock is hidden.
     webPreferences:{...options.webPreferences,backgroundThrottling:false}
@@ -695,8 +712,29 @@ function createWindow() {
     url.searchParams.set('window',role);
     win.loadURL(url.href);
   }
+  manualGameMode = Boolean(cfg.gameMode);
   if (cfg.gameMode) applyGameMode(true);
   syncWindows();
+  setTimeout(() => {
+    if (!petWindow.isDestroyed() && !controlWindow.isDestroyed()) {
+      void stripWin32Caption([petWindow, controlWindow]);
+    }
+  }, 120);
+  stopFullscreenWatch();
+  stopFullscreenWatch = startFullscreenWatch(isFullscreen => {
+    if (forceQuit || !petWindow || petWindow.isDestroyed() || !controlWindow || controlWindow.isDestroyed()) return;
+    if (isFullscreen) {
+      if (!state.gameMode) {
+        autoGameMode = true;
+        applyGameMode(true);
+        syncWindows();
+      }
+    } else if (autoGameMode && !manualGameMode) {
+      autoGameMode = false;
+      applyGameMode(false);
+      syncWindows();
+    }
+  });
   screen.on('display-removed',recoverDisplays);
   screen.on('display-metrics-changed',recoverDisplays);
 }
@@ -794,12 +832,31 @@ app.whenReady().then(() => {
     if (senderWindow(e) !== petWindow || state.gameMode || !state.active) return;
     const menu = Menu.buildFromTemplate(characterMenu(state,tr,{
       top:alwaysOnTop=>tryPersist({alwaysOnTop}),
+      gameMode:gameMode=>tryPersist({gameMode}),
       hide:()=>tryPersist({petHidden:true}),
       toggle:toggleControl,
-      reset:()=>sendStage({type:'reset'})
+      reset:()=>sendStage({type:'reset'}),
+      hideToTray:()=>{ state.appHidden = true; syncWindows(); }
     }));
-    return new Promise(resolve=>menu.popup({window:petWindow,callback:()=>resolve()}));
+    const useControl = controlWindow && !controlWindow.isDestroyed() && controlWindow.isVisible();
+    if (useControl) {
+      controlWindow.focus();
+      return new Promise(resolve => menu.popup({window: controlWindow, callback: () => resolve()}));
+    }
+    petWindow.setFocusable(true);
+    petWindow.focus();
+    return new Promise(resolve => menu.popup({
+      window: petWindow,
+      callback: () => {
+        if (!petWindow.isDestroyed()) {
+          petWindow.setFocusable(false);
+          setTimeout(() => { if (!petWindow.isDestroyed()) void stripWin32Caption([petWindow]); }, 60);
+        }
+        resolve();
+      }
+    }));
   });
+  ipcMain.on('hide-controls', () => { state.controlVisible = false; syncWindows(); });
   ipcMain.on('hide-window', () => { state.appHidden = true; syncWindows(); });
   ipcMain.on('set-ignore-mouse', (e, ignore) => {
     const win = senderWindow(e);
@@ -1189,6 +1246,7 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  stopFullscreenWatch();
   globalShortcut.unregisterAll();
 });
 

@@ -231,6 +231,7 @@ export interface PetAPI {
   audioCacheStats: () => Promise<{ count: number; totalMB: number }>;
   audioCacheCleanup: (clearAll?: boolean) => Promise<{ removed: number; totalMB: number; history: HistoryEntry[] }>;
   farewellDone: () => void;
+  hideControls: () => void;
   hideWindow: () => void;
   onResizeSaved: (cb: (ok: boolean) => void) => void;
   onFocusChat: (cb: () => void) => void;

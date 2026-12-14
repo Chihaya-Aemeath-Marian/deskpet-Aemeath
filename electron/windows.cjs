@@ -19,10 +19,12 @@ function dockBounds(pet, work, width = 460, height = 640) {
 function characterMenu(state, tr, actions) {
   return [
     {label:tr('top'), type:'checkbox', checked:state.alwaysOnTop, click:item=>actions.top(item.checked)},
+    {label:tr('gameMode') + '  Alt+Shift+G', type:'checkbox', checked:state.gameMode, click:item=>actions.gameMode(item.checked)},
     {label:tr('hidePet'), click:actions.hide},
     {type:'separator'},
     {label:tr(state.controlVisible ? 'hidePanel':'showPanel'), click:actions.toggle},
-    {label:tr('resetSize'), click:actions.reset}
+    {label:tr('resetSize'), click:actions.reset},
+    {label:tr('hideToTray') + '  Alt+Shift+H', click:actions.hideToTray}
   ];
 }
 

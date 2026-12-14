@@ -7,6 +7,7 @@ const labels = {
   resetSize: {zh:'复位人物大小',ja:'人物サイズをリセット',en:'Reset character size',ko:'캐릭터 크기 초기화'},
   hidePet: {zh:'隐藏人物', ja:'人物を隠す', en:'Hide character', ko:'캐릭터 숨기기'},
   showPet: {zh:'显示人物', ja:'人物を表示', en:'Show character', ko:'캐릭터 표시'},
+  hideToTray: {zh:'隐藏到托盘', ja:'トレイに隠す', en:'Hide to tray', ko:'트레이로 숨기기'},
   "title": {
     "zh": "爱弥斯 · 3D 桌宠",
     "ja": "エイメス 3D デスクトップペット",
@@ -146,4 +147,4 @@ const labels = {
     "ko": "GPT-SoVITS api_v2.py를 시작하세요"
   }
 };
-exports.translate = (lang, key) => labels[key][lang] ?? labels[key].zh;
+exports.translate = (lang, key) => labels[key][lang] ?? labels[key].ja;

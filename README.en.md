@@ -1,4 +1,4 @@
-# deskpet-Aemeath (v1.0)
+# deskpet-Aemeath (v1.1)
 
 [日本語](README.md) | **English**
 
@@ -15,27 +15,34 @@ Supports real-time lip-synced speech synthesis via **GPT-SoVITS v2Pro** (also wo
 ## Key Features
 
 ### 1. 3D PMX Viewer & Animation
-* **Transparent, Frameless, Always-on-Top Window**: Transparent background areas are click-through. Drag the character anywhere on your desktop, zoom with the mouse wheel, and toggle **Full Body / Bust** and window scale (`60%–180%`).
+* **Split-Window Transparent Always-on-Top Layout**:
+  * Separates the 3D character stage and the floating control dock/panels with full click-through on transparent areas. Drag either the character or the dock anywhere on your desktop (double-click the top dock handle to re-dock beside the character).
+  * **Smooth Full / Bust Camera Zoom**: One-click switch between Full Body and Bust with smooth camera easing; adjust character scale (`50%–200%`) via mouse wheel or settings slider.
+  * **Character Right-Click Menu**: Right-click the character anytime for Always on Top, Game Mode, Hide Character, Hide/Show UI only, Reset Size, and Hide to Tray.
 * **Natural Standing Pose & Autonomous Behavior**:
   * Contrapposto leg stance via `CCDIKSolver`, 2-bone analytical arm IK, blinking, breathing, hair/ribbon secondary sway, sleeve-cape gravity drape, and cursor gaze tracking.
   * Autonomous behavior state machine (wandering gaze, idle stance cycling, time-of-day reactions such as yawning/stretching) + **random `.vmd` motion playback** from the `motions/` folder.
-* **Seamless Entrance, Exit & Outfit Switching**:
-  * On startup, the character walks smoothly onto the screen after model loading finishes.
-  * When switching outfits (multiple `.pmx` models supported), she walks off-screen, loads the new model cleanly in the background, and walks back in.
-  * On quit, she waves goodbye with a farewell line before leaving.
-* **Interactive Hit Zones & Synced Voice Reactions**: Head-patting (left-right swipe or click), cheek tap, and body tap trigger distinct expressions, animations, and localized cached voice lines.
-* **Real-Time Lighting Controls**: Adjust brightness, color warmth, and rim light intensity live from the settings panel.
+* **Seamless Entrance, Exit & Outfit Switching**: Smooth transitions and localized voice lines on startup, outfit switching (multiple `.pmx` models supported), and quit.
+* **Interactive Hit Zones & Real-Time Lighting**: Head-patting (left-right swipe/click), cheek tap, and body tap reactions, plus live brightness, warmth, and rim light sliders.
 
-### 2. AI Chat, Voice Synthesis & Audio Reactivity
+### 2. Game Mode, Themes & 4-Language Interface
+* **Game Mode (Full Click-Through / `Alt + Shift + G`)**:
+  * Hides the control UI and makes the character window 100% click-through.
+  * **Automatic Fullscreen Game Detection (Windows 10 & 11)**: Automatically activates Game Mode when an exclusive fullscreen or borderless/windowed-fullscreen game is in the foreground, and restores normal controls when you exit or alt-tab (ignores web browsers and normal desktop apps).
+* **4-Language UI & Dual Themes**:
+  * Interface languages: **日本語 (default) / 中文 (Simplified & Traditional script toggle) / English / 한국어**.
+  * Themes: **Flying Snowfluff** (light) / **Indigo Cosmos** (dark).
+
+### 3. AI Chat, Voice Synthesis & Audio Reactivity
 * **Multi-LLM Profiles**: Independently save and switch between Cloud APIs (Gemini, OpenAI-compatible, etc.) and Local LLM servers.
-* **Multi-Language & Multi-Voice Presets (Supported Languages: Japanese / Chinese / English)**:
+* **Multi-Language Chat & Multi-Voice Presets (Japanese / Chinese / English / Korean)**:
   * Configure and switch between multiple reference voices (`ref_audio_path`), reference texts, and persona prompts per language.
   * Includes public, AI-usable female Japanese voice samples (F1 / F2) from the **JVNV Corpus (CC BY-SA 4.0)**.
   * **Seamless TTS-Offline Mode**: Works cleanly as text chat even when TTS is not running, automatically scaling speech bubble display duration based on reply length.
 * **Microphone Input (STT) & System Audio Reactivity**: Talk via the microphone button, and enable **Music Reaction (`音反応`)** to sway rhythmically to your PC's system audio playback (Windows loopback capture).
 * **Scheduled Reminders & Chimes**: Optional 30-minute, 60-minute, or top-of-the-hour break reminders (zero LLM token cost).
 
-### 3. Chat History, Low-Token Long-Term Memory & Cache Management
+### 4. Chat History, Low-Token Long-Term Memory & Cache Management
 * **Searchable History & Instant Audio Replay**: Chat logs are saved locally; search by keyword and click **`▶ 再生`** to replay past replies with synced expressions and lip-sync.
 * **Scheduled Cache Cleanup**: Cached `.wav` audio is automatically pruned by retention days (default: 7 days) and max size (default: 200 MB) while preserving text history.
 * **Low-Token Long-Term Memory & Affection**: Stores up to 15 compact memory notes and affection level (Lv.1–Lv.5) in `memory.json` (toggleable ON/OFF).
@@ -74,15 +81,15 @@ Official Distributor: ***Wuthering Waves* Official (Guangzhou Kuro Technology Co
 3. Launch the app via **`start-pet.bat`** (or `npx electron .`).
 
 ### 3. Link 3D Models (Outfits)
-1. Open **`設定` (Settings) → `衣装管理` (Outfit Management)** from the bottom bar.
-2. Select an outfit slot (`制服`, `戦闘服`, `小エイメス`), click **`選択` (Browse)** next to `PMXモデル`, and select your extracted `.pmx` file (you can also add any other PMX model via **`新規` (New)**).
-3. Click **`保存` (Save)**. You can now switch outfits with animated transitions from the **`衣装`** dropdown in the **`表情`** panel.
+1. Open **`Settings` → `Look` (Outfit Management)** from the bottom dock.
+2. Select an outfit slot (`制服`, `戦闘服`, `小エイメス`), click **`Browse`** next to `PMX Model`, and select your extracted `.pmx` file (you can also add any other PMX model via **`New`**).
+3. Click **`Save`**. You can now switch outfits anytime from the **`Faces`** panel.
 
 ### 4. Configure AI Chat (LLM)
-Open **`設定` (Settings) → `LLM設定` (LLM Settings)**, choose your preferred backend, and click **`保存` (Save)** (saved locally in `pet-config.json`, ignored by Git):
+Open **`Settings` → `AI Chat`**, choose your preferred backend, and click **`Save`** (saved locally in `pet-config.json`, ignored by Git):
 
 * **Cloud API (Gemini / OpenAI-compatible, etc.)**
-  * Enter the `LLM URL`, `LLMモデル`, and `API Key` for the API you use (tested with `gemini-3.5-flash-lite`; no heavy GPU required for the LLM).
+  * Enter the `LLM URL`, `LLM Model`, and `API Key` for the API you use (tested with `gemini-3.5-flash-lite`; no heavy GPU required for the LLM).
 * **Local LLM Server**
   * A local LLM server runs an AI model directly on your own PC and exposes an OpenAI-compatible local API (via tools like **Ollama** or **llama.cpp**), allowing offline chat with zero API fees *(please look up setup instructions for your preferred runner and hardware)*.
   * Once your local server is running, enter its URL and model name in the app and save.
@@ -93,12 +100,12 @@ Open **`設定` (Settings) → `LLM設定` (LLM Settings)**, choose your preferr
 ### 5. Configure Voice System — GPT-SoVITS (Optional)
 *Note: Text chat, expressions, and all motions work normally even without TTS connected.*
 1. Edit `C:\path\to\GPT-SoVITS` inside **`start-gpt-sovits-api.bat`** to point to your own GPT-SoVITS folder (or create a gitignored `local-paths.bat` in the same directory containing `set "GPT_SOVITS_DIR=your\path\to\GPT-SoVITS"`).
-2. Start the API server via **`start-gpt-sovits-api.bat`** (or **`TTS起動`** in-app; default `http://127.0.0.1:9880`).
-3. Open **`設定` → `言語設定` (JA / ZH / EN)**, specify your `参照音声 (.wav)` and `参照文`, and click **`保存`** (Japanese works out-of-the-box with the bundled public JVNV voice samples).
+2. Start the API server via **`start-gpt-sovits-api.bat`** (or **`Start TTS`** in-app; default `http://127.0.0.1:9880`).
+3. Open **`Settings` → `Voice`**, pick a language tab, specify your `Reference Audio (.wav)` and `Reference Text`, and click **`Save`** (Japanese works out-of-the-box with the bundled public JVNV voice samples).
 
 ### 6. Motions & Customization (Optional)
-* Place your `.vmd` motion files in `motions/` or pick a custom folder via **`設定` → `VMDフォルダ`** to enable random VMD playback.
-* Toggle **`音反応 ON`** in the **`表情`** panel to make the character sway to your PC's music playback.
+* Place your `.vmd` motion files in `motions/` or pick a custom folder via **`Settings` → `Voice` → `VMD Folder`** to enable random VMD playback.
+* Toggle **`Music Reaction ON`** in the **`Faces`** panel to make the character sway to your PC's music playback.
 
 ---
 
@@ -106,8 +113,9 @@ Open **`設定` (Settings) → `LLM設定` (LLM Settings)**, choose your preferr
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Alt + Shift + A` | Bring the desktop pet to the front and focus the chat input |
-| `Alt + Shift + H` | Toggle desktop pet visibility (Show / Hide) |
+| `Alt + Shift + A` | Bring the control panel to the front and focus the chat input |
+| `Alt + Shift + G` | Toggle Game Mode (full click-through) ON / OFF |
+| `Alt + Shift + H` | Toggle whole app visibility (Hide to Tray / Show) |
 
 ---
 
@@ -117,13 +125,26 @@ Open **`設定` (Settings) → `LLM設定` (LLM Settings)**, choose your preferr
 deskpet-Aemeath/
 ├── electron/
 │   ├── main.cjs              # Electron main process, IPC, custom protocol & cache manager
-│   └── preload.cjs           # Secure renderer preload bridge
+│   ├── preload.cjs           # Secure renderer preload bridge
+│   ├── config.cjs            # Configuration schema, normalization & persistence
+│   ├── windows.cjs           # Window visibility, dock layout & character context menu
+│   ├── win32-frame.cjs       # Win10 / Win11 transparent frameless window fix
+│   ├── fullscreen-watch.cjs  # Fullscreen / borderless game auto-detector
+│   ├── bounds.cjs            # Multi-display bounds & anchor helpers
+│   └── i18n.cjs              # 4-language dictionary for main process & tray
 ├── src/
-│   ├── main.ts               # UI, chat, history, voice reactions & reminders
-│   ├── styles.css            # Transparent overlay UI styling
+│   ├── main.ts               # Control panel & chat UI orchestration
+│   ├── stage.ts              # Character stage window controller
 │   ├── types.ts              # TypeScript type definitions
+│   ├── i18n/                 # 4-language UI dictionaries (ja / zh / en / ko)
+│   ├── content/              # Localized reaction lines & reminder scripts
+│   ├── ui/                   # Dock, panels, settings tabs, viewport & speech bubble
+│   ├── styles/               # Dual themes (Flying Snowfluff / Indigo Cosmos) & styles
+│   ├── state/                # Config store sync
 │   └── pet/
-│       ├── PmxPetViewer.ts   # Three.js MMD/PMX renderer, IK, autonomous motions & lip-sync
+│       ├── PmxPetViewer.ts   # Three.js MMD/PMX renderer, 2-bone IK, autonomous motions & lip-sync
+│       ├── framing.ts        # Full / Bust camera framing math
+│       ├── RenderScheduler.ts# Adaptive frame-rate render scheduler
 │       ├── TtsClient.ts      # Web Audio playback & spectral vowel lip-sync
 │       └── SystemAudioBeat.ts# Windows system audio loopback & beat detector
 ├── assets/                   # Taskbar & system tray icons

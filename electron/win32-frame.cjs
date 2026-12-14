@@ -3,16 +3,16 @@ const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
 const run = promisify(execFile);
 
-// WS_CAPTION includes both WS_BORDER and WS_DLGFRAME. Keep the two helpers
-// in sync, including the flags that preserve position, size, focus and Z order.
+// Exact v1.0 proven Win32 caption strip: clears WS_CAPTION, WS_SYSMENU,
+// WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX without touching DWM margins
+// (touching DwmExtendFrameIntoClientArea breaks Chromium transparent alpha!).
 const WS_BORDER = 0x00800000, WS_DLGFRAME = 0x00400000;
 const WS_CAPTION = WS_BORDER | WS_DLGFRAME;
 const WS_SYSMENU = 0x00080000, WS_THICKFRAME = 0x00040000;
 const WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000;
-const mask = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
-const frameFlags = 0x0237; // FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE | NOOWNERZORDER
+const styleMask = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+const frameFlags = 0x0027; // SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
 
-// GWL_STYLE is a LONG even on x64. HWND must remain pointer-sized.
 const pythonCode = `
 import ctypes as c
 import sys
@@ -28,32 +28,16 @@ u.SetWindowLongW.restype = w.LONG
 u.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
 u.SetWindowPos.restype = w.BOOL
 
-class MARGINS(c.Structure):
-    _fields_ = [('left', c.c_int), ('right', c.c_int), ('top', c.c_int), ('bottom', c.c_int)]
-
-dwm = c.WinDLL('dwmapi')
-dwm.DwmExtendFrameIntoClientArea.argtypes = [w.HWND, c.POINTER(MARGINS)]
-dwm.DwmExtendFrameIntoClientArea.restype = w.LONG
-margins = MARGINS(-1, -1, -1, -1)
-WS_POPUP = 0x80000000
 pid = int(sys.argv[1])
 for hwnd in map(int, sys.argv[2:]):
     owner = w.DWORD()
     if not u.GetWindowThreadProcessId(hwnd, c.byref(owner)) or owner.value != pid:
         continue
     style = u.GetWindowLongW(hwnd, -16)
-    if not style:
-        raise c.WinError(c.get_last_error())
-    clean = w.LONG((style & ~${mask}) | WS_POPUP).value
-    if clean != style:
-        if not u.SetWindowLongW(hwnd, -16, clean):
-            raise c.WinError(c.get_last_error())
-    # Activation repaints the non-client area even when the style is unchanged.
-    if not u.SetWindowPos(hwnd, None, 0, 0, 0, 0, ${frameFlags}):
-        raise c.WinError(c.get_last_error())
-    hr = dwm.DwmExtendFrameIntoClientArea(hwnd, c.byref(margins))
-    if hr < 0:
-        raise OSError('DwmExtendFrameIntoClientArea failed: 0x%08X' % (hr & 0xffffffff))
+    if style:
+        clean = w.LONG(style & ~${styleMask}).value
+        u.SetWindowLongW(hwnd, -16, clean)
+        u.SetWindowPos(hwnd, None, 0, 0, 0, 0, ${frameFlags})
 `;
 
 const nativeCode = `
@@ -62,23 +46,15 @@ const nativeCode = `
 [DllImport("user32.dll", SetLastError=true)] static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
 [DllImport("user32.dll", SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
 
-[StructLayout(LayoutKind.Sequential)]
-struct MARGINS { public int left, right, top, bottom; }
-[DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
-
 public static void Strip(IntPtr hwnd, uint pid) {
     uint owner;
     if (GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid) return;
     int style = GetWindowLongW(hwnd, -16);
-    if (style == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    const int WS_POPUP = unchecked((int)0x80000000);
-    int clean = (style & ~${mask}) | WS_POPUP;
-    if (style != clean && SetWindowLongW(hwnd, -16, clean) == 0)
-        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, ${frameFlags}))
-        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    var margins = new MARGINS { left = -1, right = -1, top = -1, bottom = -1 };
-    Marshal.ThrowExceptionForHR(DwmExtendFrameIntoClientArea(hwnd, ref margins));
+    if (style != 0) {
+        int clean = style & ~${styleMask};
+        SetWindowLongW(hwnd, -16, clean);
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, ${frameFlags});
+    }
 }
 `;
 
