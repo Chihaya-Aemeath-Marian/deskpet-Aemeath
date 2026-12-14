@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('petAPI', {
   loadConfig: () => ipcRenderer.invoke('load-config'),
   saveConfig: (partial) => ipcRenderer.invoke('save-config', partial),
   setIgnoreMouse: (ignore) => ipcRenderer.send('set-ignore-mouse', ignore),
+  setGameMode: (enabled) => ipcRenderer.invoke('set-game-mode', enabled),
   moveWindowBy: (dx, dy) => ipcRenderer.send('move-window-by', dx, dy),
   setWindowSize: (width, height) => ipcRenderer.invoke('set-window-size', width, height),
   pickPmxFile: () => ipcRenderer.invoke('pick-pmx-file'),
@@ -38,5 +39,8 @@ contextBridge.exposeInMainWorld('petAPI', {
   },
   onFarewell: (cb) => {
     ipcRenderer.on('pet-farewell', () => cb());
+  },
+  onGameModeChanged: (cb) => {
+    ipcRenderer.on('game-mode-changed', (_event, enabled) => cb(Boolean(enabled)));
   }
 });

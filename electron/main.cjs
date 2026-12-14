@@ -160,6 +160,7 @@ const DEFAULT_CONFIG = {
   llmApiKey: '',
   viewMode: 'full',
   alwaysOnTop: true,
+  gameMode: false,
   windowWidth: 420,
   windowHeight: 620
 };
@@ -179,10 +180,35 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow = null;
 let tray = null;
+let refreshTrayMenu = null;
+let isGameMode = false;
 let ollamaChild = null;
 let isQuitting = false;
 let forceQuit = false;
 let farewellTimer = null;
+
+function applyGameMode(enabled, { notifyRenderer = true, persist = true } = {}) {
+  const next = Boolean(enabled);
+  isGameMode = next;
+  if (persist) {
+    saveConfig({ gameMode: next });
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (next) {
+      mainWindow.setIgnoreMouseEvents(true);
+      mainWindow.setFocusable(false);
+      if (mainWindow.isFocused()) mainWindow.blur();
+    } else {
+      mainWindow.setFocusable(true);
+      mainWindow.setIgnoreMouseEvents(false, { forward: true });
+    }
+    if (notifyRenderer) {
+      mainWindow.webContents.send('game-mode-changed', next);
+    }
+  }
+  if (refreshTrayMenu) refreshTrayMenu();
+  return next;
+}
 
 function beginGracefulQuit() {
   if (forceQuit || !mainWindow || mainWindow.isDestroyed()) {
@@ -324,6 +350,7 @@ function normalizeConfig(raw) {
     llmApiKey: activeLlm.apiKey ?? merged.llmApiKey,
     viewMode: merged.viewMode,
     alwaysOnTop: merged.alwaysOnTop,
+    gameMode: Boolean(merged.gameMode),
     windowWidth: merged.windowWidth,
     windowHeight: merged.windowHeight,
     ...(typeof merged.windowX === 'number' ? { windowX: merged.windowX } : {}),
@@ -540,7 +567,18 @@ function createTray() {
     const menu = Menu.buildFromTemplate([
       {
         label: 'コントロールパネル表示切替',
-        click: () => mainWindow && mainWindow.webContents.send('toggle-ui')
+        click: () => {
+          if (isGameMode) applyGameMode(false);
+          if (mainWindow) mainWindow.webContents.send('toggle-ui');
+        }
+      },
+      {
+        label: 'ゲームモード（クリック透過）  Alt+Shift+G',
+        type: 'checkbox',
+        checked: Boolean(cfg.gameMode),
+        click: (item) => {
+          applyGameMode(item.checked);
+        }
       },
       {
         label: '常に最前面に表示',
@@ -549,6 +587,7 @@ function createTray() {
         click: (item) => {
           saveConfig({ alwaysOnTop: item.checked });
           if (mainWindow) mainWindow.setAlwaysOnTop(item.checked, 'screen-saver');
+          updateMenu();
         }
       },
       {
@@ -582,9 +621,11 @@ function createTray() {
     tray.setContextMenu(menu);
   };
 
+  refreshTrayMenu = updateMenu;
   updateMenu();
   tray.on('click', () => {
     if (mainWindow) {
+      if (isGameMode) applyGameMode(false);
       mainWindow.show();
       mainWindow.webContents.send('toggle-ui');
     }
@@ -782,6 +823,9 @@ function createWindow() {
   if (cfg.alwaysOnTop) {
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
   }
+  if (cfg.gameMode) {
+    applyGameMode(true, { notifyRenderer: false, persist: false });
+  }
 
   mainWindow.once('ready-to-show', () => stripWin32Caption(mainWindow));
   mainWindow.on('show', () => stripWin32Caption(mainWindow));
@@ -864,10 +908,11 @@ app.whenReady().then(() => {
     callback({});
   });
 
-  // Global hotkeys: Alt+Shift+A (focus chat), Alt+Shift+H (show/hide pet)
+  // Global hotkeys: Alt+Shift+A (focus chat), Alt+Shift+H (show/hide pet), Alt+Shift+G (toggle game mode)
   try {
     globalShortcut.register('Alt+Shift+A', () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (isGameMode) applyGameMode(false);
       if (!mainWindow.isVisible()) mainWindow.show();
       mainWindow.focus();
       mainWindow.webContents.send('focus-chat');
@@ -880,6 +925,10 @@ app.whenReady().then(() => {
         mainWindow.show();
         stripWin32Caption(mainWindow);
       }
+    });
+    globalShortcut.register('Alt+Shift+G', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      applyGameMode(!isGameMode);
     });
   } catch (err) {
     console.error('Failed to register global shortcuts:', err);
@@ -894,12 +943,20 @@ app.whenReady().then(() => {
     const updated = saveConfig(partial);
     if (mainWindow && typeof partial.alwaysOnTop === 'boolean') {
       mainWindow.setAlwaysOnTop(partial.alwaysOnTop, 'screen-saver');
+      if (refreshTrayMenu) refreshTrayMenu();
+    }
+    if (typeof partial.gameMode === 'boolean') {
+      applyGameMode(partial.gameMode, { notifyRenderer: true, persist: false });
     }
     return updated;
   });
 
+  ipcMain.handle('set-game-mode', (_event, enabled) => {
+    return applyGameMode(Boolean(enabled));
+  });
+
   ipcMain.on('set-ignore-mouse', (_event, ignore) => {
-    if (!mainWindow) return;
+    if (!mainWindow || isGameMode) return;
     mainWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
   });
 

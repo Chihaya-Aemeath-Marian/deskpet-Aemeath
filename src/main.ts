@@ -432,7 +432,7 @@ async function bootstrap() {
           <option value="60">60分ごと</option>
           <option value="-1">毎時0分(時報)</option>
         </select>
-        <span class="status-text" style="margin-left:auto;font-size:10.5px;">Alt+Shift+A / H</span>
+        <span class="status-text" style="margin-left:auto;font-size:10.5px;">Alt+Shift+A / H / G</span>
       </div>
       <div class="row">
         <span class="label">音声保持</span>
@@ -459,6 +459,7 @@ async function bootstrap() {
       <button id="btn-view" class="btn pill-btn">全身</button>
       <button id="btn-size-down" class="btn pill-btn" title="ウィンドウ縮小">－</button>
       <button id="btn-size-up" class="btn pill-btn" title="ウィンドウ拡大">＋</button>
+      <button id="btn-game-mode" class="btn pill-btn" title="ゲームモード（クリック透過・Alt+Shift+G で解除）">🎮</button>
       <button id="tab-settings" class="btn pill-btn">設定</button>
       <button id="btn-hide-ui" class="btn pill-btn" title="パネルを隠す（Alt+Shift+Aで再表示）">✕</button>
     </div>
@@ -478,6 +479,7 @@ async function bootstrap() {
   const btnView = document.getElementById('btn-view') as HTMLButtonElement;
   const btnSizeDown = document.getElementById('btn-size-down') as HTMLButtonElement;
   const btnSizeUp = document.getElementById('btn-size-up') as HTMLButtonElement;
+  const btnGameMode = document.getElementById('btn-game-mode') as HTMLButtonElement;
   const btnHideUi = document.getElementById('btn-hide-ui') as HTMLButtonElement;
 
   // Talk refs
@@ -564,7 +566,8 @@ async function bootstrap() {
   const btnReloadModel = document.getElementById('btn-reload-model') as HTMLButtonElement;
 
   let activeTab: 'talk' | 'expr' | 'history' | 'settings' | 'none' = 'talk';
-  let uiVisible = true;
+  let uiVisible = !config.gameMode;
+  let gameMode = Boolean(config.gameMode);
   let editingLang: LanguageCode = config.activeLang || 'ja';
 
   const draftProfiles = {
@@ -588,6 +591,7 @@ async function bootstrap() {
     tabExpr.classList.toggle('active', activeTab === 'expr');
     tabHistory.classList.toggle('active', activeTab === 'history');
     tabSettings.classList.toggle('active', activeTab === 'settings');
+    btnGameMode.classList.toggle('active', gameMode);
   };
 
   const toggleTab = (tab: 'talk' | 'expr' | 'history' | 'settings') => {
@@ -599,10 +603,28 @@ async function bootstrap() {
   tabExpr.addEventListener('click', () => toggleTab('expr'));
   tabHistory.addEventListener('click', () => toggleTab('history'));
   tabSettings.addEventListener('click', () => toggleTab('settings'));
+  btnGameMode.addEventListener('click', () => {
+    void window.petAPI.setGameMode(!gameMode);
+  });
+
   btnHideUi.addEventListener('click', () => {
     uiVisible = false;
     syncTabs();
     showBubble('パネルを隠しました（Alt+Shift+A またはタスクトレイで再表示）', 3000);
+  });
+
+  window.petAPI.onGameModeChanged((enabled) => {
+    gameMode = enabled;
+    config.gameMode = enabled;
+    if (enabled) {
+      uiVisible = false;
+      syncTabs();
+      showBubble('ゲームモード ON（クリック透過・Alt+Shift+G またはトレイで解除）', 3400);
+    } else {
+      uiVisible = true;
+      syncTabs();
+      showBubble('ゲームモード OFF（通常操作に戻りました）', 2400);
+    }
   });
 
   window.petAPI.onToggleUI(() => {
@@ -1964,6 +1986,11 @@ async function bootstrap() {
       petLastMoveAt = now;
     }
 
+    if (gameMode) {
+      ignoringMouse = true;
+      return;
+    }
+
     if (now - lastHitCheck < 50) return;
     lastHitCheck = now;
 
@@ -1976,6 +2003,7 @@ async function bootstrap() {
   });
 
   canvas.addEventListener('pointerdown', (e) => {
+    if (gameMode) return;
     if (e.button !== 0) return;
     isDragging = true;
     dragMoved = false;

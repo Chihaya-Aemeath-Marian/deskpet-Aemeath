@@ -96,6 +96,7 @@ export interface PetConfig {
   llmApiKey: string;
   viewMode: ViewMode;
   alwaysOnTop: boolean;
+  gameMode: boolean;
   windowWidth: number;
   windowHeight: number;
   windowX?: number;
@@ -174,6 +175,7 @@ export interface PetAPI {
   loadConfig: () => Promise<PetConfig>;
   saveConfig: (partial: Partial<PetConfig>) => Promise<PetConfig>;
   setIgnoreMouse: (ignore: boolean) => void;
+  setGameMode: (enabled: boolean) => Promise<boolean>;
   moveWindowBy: (dx: number, dy: number) => void;
   setWindowSize: (width: number, height: number) => Promise<PetConfig>;
   pickPmxFile: () => Promise<string | null>;
@@ -203,6 +205,7 @@ export interface PetAPI {
   onToggleUI: (cb: () => void) => void;
   onFocusChat: (cb: () => void) => void;
   onFarewell: (cb: () => void) => void;
+  onGameModeChanged: (cb: (enabled: boolean) => void) => void;
 }
 
 declare global {

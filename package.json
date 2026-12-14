@@ -1,6 +1,6 @@
 {
   "name": "aemeath-3d-pet",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Local 3D PMX Desktop Pet with GPT-SoVITS Japanese TTS and Lip-Sync",
   "main": "electron/main.cjs",
