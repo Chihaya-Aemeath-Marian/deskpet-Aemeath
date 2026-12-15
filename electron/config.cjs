@@ -296,7 +296,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     lighting,
     audioCacheMaxDays: typeof merged.audioCacheMaxDays === 'number' ? merged.audioCacheMaxDays : 7,
     audioCacheMaxMB: typeof merged.audioCacheMaxMB === 'number' ? merged.audioCacheMaxMB : 200,
-    gptSovitsDir: merged.gptSovitsDir,
+    gptSovitsDir: typeof merged.gptSovitsDir === 'string' ? merged.gptSovitsDir.trim() : '',
     ttsUrl: merged.ttsUrl,
     gameMode: merged.gameMode === true,
     petHidden: merged.petHidden === true,

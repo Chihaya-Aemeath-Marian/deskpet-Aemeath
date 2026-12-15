@@ -10,8 +10,8 @@ export const languages = {
   ja: {short:'日本語', bcp47:'ja-JP'}, zh: {short:'中文', bcp47:'zh-CN'},
   en: {short:'English', bcp47:'en-US'}, ko: {short:'한국어', bcp47:'ko-KR'}
 };
-export function t(key: Key): string {
-  return messages[document.documentElement.lang as LanguageCode]?.[key] ?? ja[key];
+export function t(key: Key, lang = document.documentElement.lang as LanguageCode): string {
+  return messages[lang]?.[key] ?? ja[key];
 }
 
 export function localize(lang: LanguageCode) {

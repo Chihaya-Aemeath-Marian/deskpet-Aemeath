@@ -9,20 +9,31 @@ const sizeControl = `<div class="pet-size">
   <button class="btn reset-view" data-title="視点をリセット" data-text="リセット"></button>
 </div>`;
 
+const languageTabs = `<div class="row language-tabs">
+  <button class="btn lang-tab" data-lang="ja">日本語</button>
+  <button class="btn lang-tab" data-lang="zh">中文</button>
+  <button class="btn lang-tab" data-lang="en">English</button>
+  <button class="btn lang-tab" data-lang="ko">한국어</button>
+</div>`;
+
 export const shell = `
     <div id="panel-talk" class="ui-card">
       <div class="row wrap">
         <span id="llm-dot" class="status-dot"></span>
         <span id="llm-status" class="status-text">LLM</span>
-        <span id="tts-dot" class="status-dot" style="margin-left:4px;"></span>
-        <span id="tts-status" class="status-text">TTS</span>
+        <button type="button" id="tts-settings-link" class="row" data-title="openVoiceSettings" aria-labelledby="tts-status" aria-controls="panel-settings">
+          <span id="tts-dot" class="status-dot"></span>
+          <span id="tts-status" class="status-text">TTS</span>
+        </button>
         <span id="affection-badge" class="badge" style="margin-left:4px;" data-title="好感度">♥ Lv.1</span>
-        <button id="btn-lang-quick" class="btn" style="margin-left:auto;" data-title="会話・音声言語を切替">日本語</button>
+        <select id="lang-quick-select" class="input" data-title="outputLanguage">
+          <option value="zh">中文</option><option value="ja">日本語</option>
+          <option value="en">English</option><option value="ko">한국어</option>
+        </select>
         <select id="voice-quick-select" class="input"  data-title="使用する音声プリセットを切替"></select>
         <button id="btn-mode-toggle" class="btn active" data-text="AI会話"></button>
         <button id="btn-toggle-llm" class="btn" data-text="LLM起動"></button>
         <button id="btn-clear-chat" class="btn" data-title="短期会話記憶をリセット" data-text="記憶消去"></button>
-        <button id="btn-start-api" class="btn" data-text="TTS起動"></button>
       </div>
       <div class="row">
         <button id="btn-mic" class="btn" data-title="マイク音声入力">${icon("mic")}</button>
@@ -130,6 +141,15 @@ export const shell = `
       <div class="row"><button class="btn primary" id="save-outfit" data-text="衣装を保存"></button>
         <button id="btn-reload-model" class="btn" data-text="モデル再読込"></button>
       </div>
+      <div class="settings-group">
+        <h3 data-text="motionTitle"></h3>
+        <p data-text="motionHint"></p>
+        <div class="row">
+          <span class="label" data-text="motionDir"></span>
+          <input id="cfg-vmd-dir" class="input" type="text" readonly />
+          <button id="btn-pick-vmd" class="btn" data-text="選択"></button>
+        </div>
+      </div>
       </section>
       <section hidden><h3 data-text="AI会話設定"></h3>
       <div class="row">
@@ -154,46 +174,63 @@ export const shell = `
         <span class="label">API Key</span>
         <input id="cfg-llm-key" class="input" type="password" />
       </div>
-      </section>
-      <section hidden><h3 data-text="音声と動作"></h3>
-      <div class="row">
-        <span class="label" data-text="言語設定"></span>
-        <button class="btn lang-tab" data-lang="ja">日本語</button>
-        <button class="btn lang-tab" data-lang="zh">中文</button>
-        <button class="btn lang-tab" data-lang="en">English</button>
-        <button class="btn lang-tab" data-lang="ko">한국어</button>
-      </div>
-      <div class="row">
-        <span class="label" data-text="音声選択"></span>
-        <select id="cfg-voice-select" class="input"></select>
-        <button id="btn-voice-add" class="btn" data-text="新規"></button>
-        <button id="btn-voice-del" class="btn" data-text="削除"></button>
-      </div>
-      <div class="row">
-        <span class="label" data-text="音声名"></span>
-        <input id="cfg-voice-name" class="input" type="text" />
-      </div>
-      <div class="row">
-        <span class="label" data-text="参照音声"></span>
-        <input id="cfg-ref" class="input" type="text" />
-        <button id="btn-pick-ref" class="btn" data-text="選択"></button>
-      </div>
-      <div class="row">
-        <span class="label" data-text="参照文"></span>
-        <input id="cfg-prompt" class="input" type="text" />
-      </div>
-      <div class="row" style="align-items:flex-start;">
-        <span class="label" style="padding-top:4px;" data-text="性格・口調"></span>
+      <div class="settings-group">
+        <h3 data-text="personaTitle"></h3>
+        ${languageTabs}
+        <label for="cfg-sysprompt" class="status-text"><span data-text="personaLanguage"></span> · <strong id="prompt-language"></strong></label>
         <textarea id="cfg-sysprompt" class="textarea"></textarea>
       </div>
-      <div class="row">
-        <span class="label" data-text="VMDフォルダ"></span>
-        <input id="cfg-vmd-dir" class="input" type="text" readonly />
-        <button id="btn-pick-vmd" class="btn" data-text="選択"></button>
+      </section>
+      <section hidden>
+      <div class="settings-group">
+        <div class="row">
+          <h3 data-text="engineTitle"></h3>
+          <span class="engine-health" role="status"><span id="cfg-tts-dot" class="status-dot"></span><span id="cfg-tts-status" class="status-text" data-text="checkingTts"></span></span>
+        </div>
+        <p data-text="engineHint"></p>
+        <div class="row">
+          <span class="label" data-text="engineDir"></span>
+          <input id="cfg-gpt-sovits-dir" class="input" type="text" />
+          <button id="btn-pick-gpt-sovits" class="btn" data-text="選択"></button>
+        </div>
+        <div class="row">
+          <span class="label" data-text="ttsAddress"></span>
+          <input id="cfg-url" class="input" type="url" placeholder="http://127.0.0.1:9880" />
+        </div>
+        <div class="row">
+          <button id="btn-start-service" class="btn primary" data-text="startService"></button>
+          <button id="btn-test-tts" class="btn" data-text="testConnection"></button>
+        </div>
       </div>
-      <div class="row">
-        <span class="label">TTS URL</span>
-        <input id="cfg-url" class="input" type="text" />
+      <div class="settings-group">
+        <h3 data-text="cloneTitle"></h3>
+        ${languageTabs}
+        <p data-text="cloneHint"></p>
+        <div class="row">
+          <span class="label" data-text="音声選択"></span>
+          <select id="cfg-voice-select" class="input"></select>
+          <button id="btn-voice-add" class="btn" data-text="新規"></button>
+          <button id="btn-voice-del" class="btn" data-text="削除"></button>
+        </div>
+        <div class="row">
+          <span class="label" data-text="音声名"></span>
+          <input id="cfg-voice-name" class="input" type="text" />
+        </div>
+        <div class="row">
+          <span class="label" data-text="referenceWav"></span>
+          <input id="cfg-ref" class="input" type="text" />
+          <button id="btn-pick-ref" class="btn" data-text="選択"></button>
+        </div>
+        <div class="row">
+          <span class="label" data-text="referenceText"></span>
+          <input id="cfg-prompt" class="input" type="text" />
+        </div>
+        <div class="row">
+          <span class="label" data-text="speechSpeed"></span>
+          <input id="cfg-speed" type="range" min="0.6" max="1.6" step="0.05" value="1" />
+          <output id="cfg-speed-val" for="cfg-speed">1.00x</output>
+        </div>
+        <button id="btn-preview-voice" class="btn primary" data-text="previewVoice"></button>
       </div>
       </section>
       <section hidden><h3 data-text="通知とキャッシュ"></h3>

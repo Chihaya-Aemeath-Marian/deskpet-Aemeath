@@ -1,3 +1,4 @@
+import {bindQuickLanguage, bindSpeed, previewVoice} from './ui/voice';
 import './styles.css';
 import { initControlDrag } from './ui/dock';
 import { TtsPlayer } from './pet/TtsClient';
@@ -119,11 +120,11 @@ async function bootstrap() {
   uiRoot.innerHTML = shell;
   document.documentElement.dataset.theme = config.theme;
   localize(config.uiLang);
-  const currentPage = settingsTabs();
+  const {currentPage, openVoice} = settingsTabs();
   const recheck = hitTesting();
   const controls = controlsFor(config,save);
   initControlDrag(api.redock);
-  initPanels(recheck, () => void save({gameMode:!config.gameMode}, false));
+  initPanels(recheck, () => void save({gameMode:!config.gameMode}, false), openVoice);
   if (config.readOnly) toast(t('保存失敗'));
 
   const btnView = document.getElementById('btn-view') as HTMLButtonElement;
@@ -134,12 +135,11 @@ async function bootstrap() {
   const ttsDot = document.getElementById('tts-dot') as HTMLSpanElement;
   const ttsStatus = document.getElementById('tts-status') as HTMLSpanElement;
   const affectionBadge = document.getElementById('affection-badge') as HTMLSpanElement;
-  const btnLangQuick = document.getElementById('btn-lang-quick') as HTMLButtonElement;
+  const langQuick = document.querySelector<HTMLSelectElement>('#lang-quick-select')!;
   const voiceQuickSelect = document.getElementById('voice-quick-select') as HTMLSelectElement;
   const btnModeToggle = document.getElementById('btn-mode-toggle') as HTMLButtonElement;
   const btnToggleLlm = document.getElementById('btn-toggle-llm') as HTMLButtonElement;
   const btnClearChat = document.getElementById('btn-clear-chat') as HTMLButtonElement;
-  const btnStartApi = document.getElementById('btn-start-api') as HTMLButtonElement;
   const btnMic = document.getElementById('btn-mic') as HTMLButtonElement;
   const talkInput = document.getElementById('talk-input') as HTMLInputElement;
   const btnSpeak = document.getElementById('btn-speak') as HTMLButtonElement;
@@ -198,6 +198,10 @@ async function bootstrap() {
   const cfgLlmModel = document.getElementById('cfg-llm-model') as HTMLInputElement;
   const cfgLlmKey = document.getElementById('cfg-llm-key') as HTMLInputElement;
   const cfgVmdDir = document.getElementById('cfg-vmd-dir') as HTMLInputElement;
+  const cfgDir = document.querySelector<HTMLInputElement>('#cfg-gpt-sovits-dir')!;
+  const cfgSpeed = document.querySelector<HTMLInputElement>('#cfg-speed')!;
+  bindSpeed(cfgSpeed, document.querySelector<HTMLOutputElement>('#cfg-speed-val')!, config,
+    speedFactor => save({speedFactor}, false));
   const cfgUrl = document.getElementById('cfg-url') as HTMLInputElement;
   const cfgReminder = document.getElementById('cfg-reminder') as HTMLSelectElement;
   const cfgCacheDays = document.getElementById('cfg-cache-days') as HTMLSelectElement;
@@ -729,6 +733,7 @@ async function bootstrap() {
   const renderLangTabs = () => {
     document.querySelectorAll<HTMLButtonElement>('.lang-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.lang === editingLang);
+      btn.setAttribute('aria-pressed', String(btn.dataset.lang === editingLang));
     });
     const p = draftProfiles[editingLang];
     cfgVoiceSelect.innerHTML = '';
@@ -745,6 +750,7 @@ async function bootstrap() {
     cfgVoiceName.value = active.name || '';
     cfgRef.value = active.refAudioPath || '';
     cfgPrompt.value = active.promptText || '';
+    document.getElementById('prompt-language')!.textContent = LANG_META[editingLang].short;
     cfgSysPrompt.value = p.systemPrompt || '';
   };
 
@@ -805,39 +811,31 @@ async function bootstrap() {
   const syncModeUI = () => {
     const activeLang = config.activeLang || 'ja';
     const meta = LANG_META[activeLang];
-    btnLangQuick.textContent = meta.short;
+    langQuick.value = activeLang;
     renderQuickVoiceSelect();
     btnModeToggle.textContent = chatMode === 'ai' ? t('AI会話') : t('読み上げ');
     btnModeToggle.classList.toggle('active', chatMode === 'ai');
-    talkInput.placeholder = t(chatMode === 'ai' ? '入力' : '朗読入力');
+    talkInput.placeholder = t(chatMode === 'ai' ? '入力' : '朗読入力') + ' · ' + meta.short;
   };
 
-  document.querySelectorAll<HTMLButtonElement>('.lang-tab').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      flushEditingProfileToDraft();
-      const nextLang = (btn.dataset.lang as LanguageCode) || 'ja';
-      editingLang = nextLang;
-      renderLangTabs();
-      if (!await save({activeLang: nextLang})) {
-        editingLang = config.activeLang;
-        renderLangTabs();
-      }
-      syncModeUI();
-    });
-  });
-
-  btnLangQuick.addEventListener('click', async () => {
-    const order: LanguageCode[] = ['ja', 'zh', 'en', 'ko'];
-    const nextLang = order[(order.indexOf(config.activeLang || 'ja') + 1) % order.length];
+  const changeLanguage = async (lang: LanguageCode) => {
     flushEditingProfileToDraft();
-    editingLang = nextLang;
-    if (!await save({activeLang: nextLang})) editingLang = config.activeLang;
+    editingLang = lang;
     renderLangTabs();
+    if (!await save({activeLang:lang})) {
+      editingLang = config.activeLang;
+      renderLangTabs();
+    }
     syncModeUI();
+  };
+  document.querySelectorAll<HTMLButtonElement>('.lang-tab').forEach(btn => {
+    btn.onclick = () => changeLanguage(btn.dataset.lang as LanguageCode);
   });
+  bindQuickLanguage(langQuick, changeLanguage);
 
   const syncConfigInputs = () => {
     cfgVmdDir.value = config.vmdDir || '';
+    cfgDir.value = config.gptSovitsDir;
     cfgUrl.value = config.ttsUrl || 'http://127.0.0.1:9880';
     cfgReminder.value = String(config.reminderMinutes ?? 60);
     cfgCacheDays.value = String(config.audioCacheMaxDays ?? 7);
@@ -924,18 +922,42 @@ async function bootstrap() {
   let llmOnline = false;
   let llmStarting = false;
   let ttsOnline = false;
+  const validUrl = (value:string) => {
+    try { return ['http:', 'https:'].includes(new URL(value).protocol); }
+    catch { return false; }
+  };
+  const cfgDot = document.getElementById('cfg-tts-dot')!;
+  const cfgStatus = document.getElementById('cfg-tts-status')!;
+  const checkTts = async (url:string) => {
+    const {online} = await api.ttsHealth(url).catch(() => ({online:false}));
+    const status = t(online ? 'TTS接続中' : 'TTS未起動');
+    if (url === config.ttsUrl) {
+      ttsOnline = online;
+      ttsDot.classList.toggle('online', online);
+      ttsStatus.textContent = status;
+    }
+    if (url === cfgUrl.value.trim()) {
+      cfgDot.classList.toggle('online', online);
+      cfgStatus.textContent = status;
+    }
+    return online;
+  };
+  cfgUrl.oninput = () => {
+    cfgDot.classList.remove('online');
+    cfgStatus.textContent = t(validUrl(cfgUrl.value.trim()) ? 'checkingTts' : '無効なURL');
+  };
   const refreshServiceHealth = async () => {
-    const [ttsRes, llmRes] = await Promise.all([
-      window.petAPI.ttsHealth(config.ttsUrl),
-      window.petAPI.llmHealth(config.llmUrl)
+    const draftUrl = cfgUrl.value.trim();
+    if (!validUrl(draftUrl)) cfgStatus.textContent = t('無効なURL');
+    const [llmRes] = await Promise.all([
+      api.llmHealth(config.llmUrl),
+      checkTts(config.ttsUrl),
+      draftUrl !== config.ttsUrl && validUrl(draftUrl) && checkTts(draftUrl)
     ]);
     const wasStarting = llmStarting;
     llmOnline = llmRes.online;
-    ttsOnline = ttsRes.online;
     if (llmOnline) llmStarting = false;
 
-    ttsDot.classList.toggle('online', ttsRes.online);
-    ttsStatus.textContent = ttsRes.online ? t('TTS接続中') : t('TTS未起動');
     llmDot.classList.toggle('online', llmRes.online);
     if (llmRes.isCloud) {
       llmStatus.textContent = llmRes.online ? t('クラウド接続') : t('API Key未設定');
@@ -988,11 +1010,45 @@ async function bootstrap() {
     }
   });
 
-  btnStartApi.addEventListener('click', async () => {
-    const res = await window.petAPI.ttsStart();
+  const startService = async () => {
+    const res = await api.ttsStart().catch(() => ({ok:false, error:''}));
     if (!res.ok) toast(res.error || t('TTS API を起動できませんでした'));
     else toast(t('TTS起動中'));
-  });
+  };
+  const saveDir = async () => {
+    const gptSovitsDir = cfgDir.value.trim();
+    return gptSovitsDir === config.gptSovitsDir || save({gptSovitsDir}, false);
+  };
+  document.getElementById('btn-pick-gpt-sovits')!.onclick = async () => {
+    const picked = await api.pickGptSovitsDir();
+    if (picked) {
+      cfgDir.value = picked;
+      await saveDir();
+    }
+  };
+  document.getElementById('btn-start-service')!.onclick = async () => {
+    if (await saveDir()) await startService();
+  };
+  document.getElementById('btn-test-tts')!.onclick = async () => {
+    const url = cfgUrl.value.trim();
+    if (!validUrl(url)) return toast(t('無効なURL'));
+    toast(t(await checkTts(url) ? 'TTS接続中' : 'ttsOffline'));
+  };
+  const preview = document.querySelector<HTMLButtonElement>('#btn-preview-voice')!;
+  preview.onclick = async () => {
+    const ttsUrl = cfgUrl.value.trim();
+    if (!validUrl(ttsUrl)) return toast(t('無効なURL'));
+    preview.disabled = true;
+    try {
+      const error = await previewVoice(editingLang, {
+        ttsUrl, refAudioPath:cfgRef.value.trim(), promptText:cfgPrompt.value.trim(),
+        speedFactor:Number(cfgSpeed.value)
+      }, checkTts, payload => ttsPlayer.speak(payload));
+      if (error) toast(t(error));
+    } finally {
+      preview.disabled = false;
+    }
+  };
 
   // Scheduled reminder & hourly chime (zero LLM tokens, matches active language & voice!)
   let lastReminderAt = Date.now();
@@ -1477,24 +1533,28 @@ async function bootstrap() {
     lastChimeHour = new Date().getHours();
     if (!await save({reminderMinutes:+cfgReminder.value})) cfgReminder.value = String(config.reminderMinutes);
   };
-  const validUrl = (value:string) => {
-    try { return ['http:', 'https:'].includes(new URL(value).protocol); }
-    catch { return false; }
+  // Both editors share profiles on disk. Commit only the fields owned by the current page.
+  const profilesForSave = (page:'ai'|'voice') => {
+    flushEditingProfileToDraft();
+    const profiles = structuredClone(page === 'ai' ? config.langProfiles : draftProfiles);
+    for (const lang of Object.keys(profiles) as LanguageCode[]) {
+      profiles[lang].systemPrompt = (page === 'ai' ? draftProfiles : config.langProfiles)[lang].systemPrompt;
+    }
+    return profiles;
   };
   btnSaveCfg.onclick = async () => {
     if (currentPage() === 1) {
       flushEditingLlm();
       const llm = getEditingLlm();
       if (!validUrl(llm.url)) return toast(t('無効なURL'));
-      await save({activeLlmId:llm.id,llmProfiles:draftLlmProfiles,llmUrl:llm.url,
+      await save({langProfiles:profilesForSave('ai'),activeLlmId:llm.id,llmProfiles:draftLlmProfiles,llmUrl:llm.url,
         llmModel:llm.model,llmApiKey:llm.apiKey});
       renderLlmSelect();
       await refreshServiceHealth();
     } else if (currentPage() === 2) {
-      flushEditingProfileToDraft();
       const ttsUrl = cfgUrl.value.trim();
       if (!validUrl(ttsUrl)) return toast(t('無効なURL'));
-      if (await save({ttsUrl,langProfiles:draftProfiles})) {
+      if (await save({ttsUrl,gptSovitsDir:cfgDir.value.trim(),langProfiles:profilesForSave('voice')})) {
         renderQuickVoiceSelect();
         renderLangTabs();
         await refreshServiceHealth();

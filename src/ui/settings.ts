@@ -10,7 +10,7 @@ export function settingsTabs() {
   }
   const save = document.getElementById('btn-save-cfg')!;
   let index = Number(localStorage.getItem('settings.page')) || 0;
-  function select(i: number) {
+  function select(i: number, fromTop = false) {
     index = i;
     localStorage.setItem('settings.page', String(i));
     pages.forEach((page, n) => {
@@ -20,7 +20,7 @@ export function settingsTabs() {
     });
     save.parentElement!.hidden = i === 0;
     requestAnimationFrame(() => {
-      pages[i].scrollTop = Number(localStorage.getItem('settings.scroll.' + i)) || 0;
+      pages[i].scrollTop = fromTop ? 0 : Number(localStorage.getItem('settings.scroll.' + i)) || 0;
     });
   }
   tabs.forEach((tab,i) => {
@@ -30,5 +30,11 @@ export function settingsTabs() {
     };
   });
   select(pages[index] ? index : 0);
-  return () => index;
+  return {
+    currentPage: () => index,
+    openVoice() {
+      select(2, true);
+      tabs[2].focus({preventScroll:true});
+    }
+  };
 }

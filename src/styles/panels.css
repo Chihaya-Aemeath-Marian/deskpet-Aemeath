@@ -24,6 +24,19 @@
 #btn-save-cfg {flex:1}
 #outfits button {flex:1 0 26%; border-radius:18px; padding-inline:4px}
 #outfits button[aria-busy=true] {color:var(--focus); background:var(--secondary); opacity:1}
+#tts-settings-link {margin-left:4px; padding:0; border:0; background:transparent; flex:none}
+#lang-quick-select {flex:0 0 98px; margin-left:auto}
+.settings-group {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:8px; padding:10px;
+  background:color-mix(in srgb,var(--field) 55%,transparent);
+  border:1px solid var(--border); border-radius:15px;
+}
+.settings-group p {color:var(--muted); font-size:12px; overflow-wrap:anywhere}
+.settings-group .label {flex-basis:104px}
+.language-tabs button {flex:1 0 64px; padding-inline:4px}
+.engine-health {display:flex; align-items:center; gap:5px; margin-left:auto}
+#cfg-speed {flex:1 1 80px}
+#cfg-speed-val {font-variant-numeric:tabular-nums}
 #voice-quick-select {flex:1 1 105px}
 .history-list {display:grid; gap:7px; padding-block:3px}
 .history-item {display:flex; flex-direction:column; gap:5px; padding:9px; background:var(--field); border:1px solid var(--border); border-radius:16px; overflow-wrap:anywhere}

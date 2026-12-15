@@ -24,26 +24,29 @@ test('dock respects negative display origins and optional coordinates',()=>{
   assert.equal(normalizeConfig({controlX:-900,controlY:0}).controlX,-900);
   assert.equal(normalizeConfig({}).controlX,undefined);
 });
-test('native menu has four localized actions, a separator, a dynamic toggle and a checkbox',()=>{
+test('native menu has six localized actions including game mode and hide to tray',()=>{
   for(const lang of ['zh','en','ko','ja']){
     const tr = key=>translate(lang,key);
     let top=false;
     const menu = visible=>characterMenu({controlVisible:visible,alwaysOnTop:true},tr,{top:value=>{top=value;}});
     const rows=menu(true);
-    assert.equal(rows.length,5);
-    assert.equal(rows[2].type,'separator');
-    assert.deepEqual(rows.filter(row=>row.label).map(row=>row.label),['top','hidePet','hidePanel','resetSize'].map(tr));
+    assert.equal(rows.length,7);
+    assert.equal(rows[3].type,'separator');
+    assert.deepEqual(rows.filter(row=>row.label).map(row=>row.label),[
+      tr('top'),tr('gameMode')+'  Alt+Shift+G',tr('hidePet'),tr('hidePanel'),tr('resetSize'),tr('hideToTray')+'  Alt+Shift+H'
+    ]);
     assert.equal(rows[0].checked,true);
     assert.equal(rows[0].type,'checkbox');
     rows[0].click({checked:true});
     assert.equal(top,true);
-    assert.equal(menu(false)[3].label,tr('showPanel'));
+    assert.equal(menu(false)[4].label,tr('showPanel'));
     assert.notEqual(tr('showPanel'),tr('hidePanel'));
   }
 });
 
 function launchWindows(onFrameCheck, initial = {}) {
-  let tray;
+  let tray, fullscreen;
+  const launches=[];
   const vm = require('node:vm');
   const path = require('node:path');
   const fs = require('node:fs');
@@ -52,11 +55,12 @@ function launchWindows(onFrameCheck, initial = {}) {
   const frameChecks=[];
   let cfg=normalizeConfig({llmApiKey:'private',...initial});
   class Window extends EventEmitter {
-    constructor({x,y,width,height,parent,frame,transparent,thickFrame,titleBarStyle,hasShadow,resizable,skipTaskbar}) {
+    constructor({x,y,width,height,parent,frame,transparent,thickFrame,titleBarStyle,hasShadow,resizable,skipTaskbar,focusable=true}) {
       super();
       this.skipTaskbar=skipTaskbar;
+      this.focusable=focusable;
       assert.equal(frame,false);
-      assert.equal(thickFrame,false);
+      assert.equal(thickFrame,undefined);
       assert.equal(titleBarStyle,undefined);
       assert.equal(hasShadow,false);
       assert.equal(resizable,false);
@@ -109,11 +113,22 @@ function launchWindows(onFrameCheck, initial = {}) {
     setTimeout(fn,delay){timers.set(fn,delay);return fn;},clearTimeout(fn){timers.delete(fn);},
     require(name){
       if(name==='electron') return electron;
+      if(name==='./fullscreen-watch.cjs') return {startFullscreenWatch(fn){fullscreen=fn;return ()=>{};}};
       if(name==='./win32-frame.cjs')return {stripWin32Caption:wins=>{
         frameChecks.push(Array.from(wins,w=>w.role));
         onFrameCheck?.(wins);
       }};
-      if(name==='fs')return {existsSync:()=>false};
+      if(name==='child_process')return {spawn:(command,args,options)=>{
+        launches.push({command,args,options});
+        return {unref(){}};
+      }};
+      if(name==='fs')return {
+        existsSync:file=>file.endsWith('start-gpt-sovits-api.bat'),
+        statSync(file){
+          if(file==='C:/missing') throw new Error('ENOENT');
+          return {isDirectory:()=>file==='C:/Voice Engine'};
+        }
+      };
       if(name==='./config.cjs')return {loadConfig:()=>cfg,saveConfig:patch=>(cfg={...cfg,...patch})};
       return local(name);
     }
@@ -124,7 +139,7 @@ function launchWindows(onFrameCheck, initial = {}) {
   function flushTimers(maxDelay=Infinity){
     for(const [fn,delay] of [...timers]) if(delay<=maxDelay && timers.delete(fn))fn();
   }
-  return {pet,control,run,shortcuts,flushTimers,frameChecks,tray,getConfig:()=>cfg};
+  return {pet,control,run,shortcuts,flushTimers,frameChecks,tray,launches,fullscreen,getConfig:()=>cfg};
 }
 
 test('game mode blocks mouse overrides, dragging and menus while the stage keeps rendering',()=>{
@@ -132,14 +147,14 @@ test('game mode blocks mouse overrides, dragging and menus while the stage keeps
   const game=()=>tray.menu.find(item=>item.label?.includes('Alt+Shift+G'));
   const bounds=pet.getBounds();
   assert.equal(game().checked,false);
-  pet.focus();
+  control.focus();
   run(pet,'set-ignore-mouse',false);
   run(control,'save-config',{gameMode:true});
   assert.equal(game().checked,true);
   assert.equal(pet.last.active,true);
   assert.equal(control.last.controlVisible,false);
   assert.equal(control.visible,false);
-  assert.equal(pet.isFocused(),false);
+  assert.equal(control.isFocused(),false);
   assert.equal(pet.focusable,false);
   assert.equal(control.focusable,false);
   run(control,'set-ignore-mouse',false);
@@ -159,7 +174,7 @@ test('game mode blocks mouse overrides, dragging and menus while the stage keeps
   assert.equal(getConfig().gameMode,false);
   assert.equal(control.visible,true);
   assert.equal(control.focusable,true);
-  assert.equal(pet.focusable,true);
+  assert.equal(pet.focusable,false);
   assert.equal(pet.forward,true);
   run(pet,'set-ignore-mouse',false);
   assert.equal(pet.ignore,false);
@@ -188,7 +203,7 @@ test('only the control window has a taskbar entry',()=>{
   assert.equal(control.skipTaskbar,false);
 });
 
-test('both transparent windows strip the native frame on show, ready, restore, focus and blur',async()=>{
+test('both transparent windows strip the native frame on show, ready and restore',async()=>{
   const {pet,control,run,flushTimers,frameChecks}=launchWindows();
   async function expectTwoChecks(roles) {
     await new Promise(setImmediate);
@@ -197,13 +212,13 @@ test('both transparent windows strip the native frame on show, ready, restore, f
     assert.equal(frameChecks.length,0);
     flushTimers(120);
     await new Promise(setImmediate);
-    assert.deepEqual(frameChecks.splice(0),[roles]);
+    assert.deepEqual(frameChecks.splice(0),roles.length===2?[roles,roles]:[roles]);
   }
   await expectTwoChecks(['pet','control']);
   for(const win of [pet,control]) {
     assert.equal(win.menuRemoved,true);
     assert.equal(win.menuVisible,false);
-    for(const event of ['ready-to-show','show','restore','focus','blur']) {
+    for(const event of ['ready-to-show','show','restore']) {
       win.emit(event);
       await expectTwoChecks([win.role]);
     }
@@ -212,35 +227,51 @@ test('both transparent windows strip the native frame on show, ready, restore, f
   field.writeInt32LE(-20); // GWL_EXSTYLE
   pet.styleChanged(field);
   for(const scale of [.5,1,2]) run(pet,'set-window-size',420*scale,620*scale);
-  flushTimers();
+  flushTimers(79);
   assert.equal(frameChecks.length,0);
+  flushTimers(80);
+  assert.deepEqual(frameChecks.splice(0),[['pet']]);
   field.writeInt32LE(-16); // GWL_STYLE
   for(let i=0;i<20;i++)pet.styleChanged(field);
   flushTimers();
   assert.deepEqual(frameChecks,[['pet']]);
 });
 
-test('native activation is debounced and a frame refresh cannot retrigger itself',async()=>{
+test('blur rechecks both windows once and ignores self-triggered style changes',async()=>{
+  const field=Buffer.alloc(8);
+  field.writeInt32LE(-16);
   const {pet,control,flushTimers,frameChecks}=launchWindows(wins=>{
-    for (const win of wins) win.ncActivate();
+    for (const win of wins) win.styleChanged(field);
   });
   await new Promise(setImmediate);
   flushTimers();
   await new Promise(setImmediate);
-  frameChecks.length=0;
   flushTimers();
-  assert.equal(frameChecks.length,0);
+  await new Promise(setImmediate);
+  frameChecks.length=0;
   for(let i=0;i<20;i++) {
-    pet.ncActivate();
-    control.ncActivate();
+    pet.emit('focus');
+    control.emit('blur');
   }
-  flushTimers(119);
+  await new Promise(setImmediate);
+  flushTimers(79);
   assert.equal(frameChecks.length,0);
-  flushTimers(120);
+  flushTimers(80);
   await new Promise(setImmediate);
   assert.deepEqual(frameChecks,[['pet','control']]);
   flushTimers();
   assert.equal(frameChecks.length,1);
+});
+
+test('manual game mode and fullscreen preserve a hidden control panel',()=>{
+  const {control,run,fullscreen,shortcuts}=launchWindows();
+  run(control,'hide-controls');
+  shortcuts['Alt+Shift+G']();
+  shortcuts['Alt+Shift+G']();
+  assert.equal(control.visible,false);
+  fullscreen(true);
+  fullscreen(false);
+  assert.equal(control.visible,false);
 });
 
 test('main IPC isolates geometry, pass-through, topmost, version and hide/restore',()=>{
@@ -273,7 +304,7 @@ test('main IPC isolates geometry, pass-through, topmost, version and hide/restor
   console.log('control bounds unchanged at 50/100/150/200%',before);
 });
 
-test('both helpers force popup and refresh even when the frame style is already clean',async()=>{
+test('both helpers strip caption styles and refresh without DWM changes',async()=>{
   const fs = require('node:fs');
   const vm = require('node:vm');
   const filename = require.resolve('../electron/win32-frame.cjs');
@@ -307,20 +338,19 @@ test('both helpers force popup and refresh even when the frame style is already 
   for (const {args,options} of calls) {
     const source=args.join(' ');
     assert.equal(options.windowsHide,true);
-    assert.ok(source.includes(String(0x00cf0000)));
-    assert.ok(source.includes(String(0x0237)));
     assert.match(source,/4294967297/);
     assert.match(source,/GetWindowThreadProcessId/);
-    assert.match(source,/WS_POPUP.*0x80000000/);
-    assert.match(source,/DwmExtendFrameIntoClientArea/);
-    assert.doesNotMatch(source,/DwmSetWindowAttribute|DWMNCRP_DISABLED|DWMWA_NCRENDERING_POLICY/i);
-    if (source.includes('ctypes')) {
-      assert.match(source,/MARGINS\(-1, -1, -1, -1\)/);
-      assert.match(source,/\n    if not u\.SetWindowPos[^]*\n    hr = dwm\.DwmExtendFrameIntoClientArea/);
-    } else {
-      assert.match(source,/left = -1, right = -1, top = -1, bottom = -1/);
-      assert.doesNotMatch(source,/if \(style == clean\) return/);
-      assert.match(source,/if \(style != clean && SetWindowLongW[^]*if \(!SetWindowPos[^]*DwmExtendFrameIntoClientArea\(hwnd/);
-    }
+    assert.doesNotMatch(source,/WS_POPUP|DwmExtendFrameIntoClientArea|DwmSetWindowAttribute/i);
+    assert.ok(source.includes('style & ~'+0x00cf0000));
+    assert.match(source,/SetWindowLongW\(hwnd, -16, clean\)[^]*SetWindowPos\(hwnd, (None|IntPtr.Zero), 0, 0, 0, 0, 39\)/);
+  }
+});
+
+test('TTS launch uses the configured directory only when present',()=>{
+  for (const gptSovitsDir of ['C:/Voice Engine','C:/missing','C:/file','']) {
+    const {run,control,launches}=launchWindows(undefined,{gptSovitsDir});
+    assert.equal(run(control,'tts-start').ok,true);
+    assert.equal(launches.length,1);
+    assert.equal(launches[0].options.env.GPT_SOVITS_DIR,gptSovitsDir==='C:/Voice Engine'?gptSovitsDir:undefined);
   }
 });

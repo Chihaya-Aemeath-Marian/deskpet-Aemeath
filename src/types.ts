@@ -209,6 +209,7 @@ export interface PetAPI {
   setWindowSize: (width: number, height: number) => Promise<Partial<PetConfig>>;
   pickPmxFile: () => Promise<string | null>;
   pickAudioFile: () => Promise<string | null>;
+  pickGptSovitsDir: () => Promise<string | null>;
   pickVmdDir: () => Promise<string | null>;
   listVmdFiles: (dirPath?: string) => Promise<VmdFileEntry[]>;
   ttsStart: () => Promise<{ ok: boolean; error?: string }>;

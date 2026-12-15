@@ -578,8 +578,16 @@ function launchGptSovitsApi() {
   if (!fs.existsSync(batPath)) {
     return { ok: false, error: tr('missingScript') };
   }
+  const dir = loadConfig().gptSovitsDir;
+  const env = { ...process.env };
+  try {
+    if (dir && fs.statSync(dir).isDirectory()) env.GPT_SOVITS_DIR = dir;
+  } catch {
+    // Missing or inaccessible installation. Let the launcher use local-paths.bat.
+  }
   const child = spawn('cmd.exe', ['/c', 'start', '""', batPath], {
     cwd: APP_ROOT,
+    env,
     detached: true,
     stdio: 'ignore'
   });
@@ -908,6 +916,14 @@ app.whenReady().then(() => {
     });
     if (result.canceled || !result.filePaths.length) return null;
     return result.filePaths[0];
+  });
+
+  ipcMain.handle('pick-gpt-sovits-dir', async () => {
+    const result = await dialog.showOpenDialog(controlWindow, {
+      title: tr('engineDir'),
+      properties: ['openDirectory']
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
   });
 
   ipcMain.handle('pick-vmd-dir', async () => {

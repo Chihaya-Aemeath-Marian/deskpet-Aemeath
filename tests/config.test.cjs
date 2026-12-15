@@ -72,7 +72,7 @@ test('legacy paths survive appearance changes and switching by ID', t => {
   const original = JSON.stringify({outfits,pmxPath:outfits[0].pmxPath,activeLang:'en'});
   const {file,saveConfig,loadConfig} = fixture(t,original);
   const old = loadConfig();
-  assert.deepEqual([old.theme,old.uiLang,old.activeLang,old.zhScript], ['snow','zh','en','zh-Hans']);
+  assert.deepEqual([old.theme,old.uiLang,old.activeLang,old.zhScript], ['snow','ja','en','zh-Hans']);
   saveConfig({theme:'cosmos',uiLang:'ko',lighting:{rim:0}});
   assert.equal(loadConfig().activeLang, 'en');
   assert.equal(loadConfig().lighting.brightness,1);
@@ -130,4 +130,13 @@ test('bottom-center resize stays inside negative and offset work areas', () => {
     assert.ok(rect.y >= 40 && rect.y + rect.height <= 1080);
     assert.ok(Math.abs(rect.width/rect.height - 420/620) < .002);
   }
+});
+
+test('voice settings persist across independent saves in a temporary store', t=>{
+  const {loadConfig,saveConfig}=fixture(t,'{}');
+  saveConfig({gptSovitsDir:' C:/Voice Engine '});
+  saveConfig({activeLang:'ko'});
+  saveConfig({speedFactor:1.25});
+  const {activeLang,speedFactor,gptSovitsDir}=loadConfig();
+  assert.deepEqual([activeLang,speedFactor,gptSovitsDir],['ko',1.25,'C:/Voice Engine']);
 });

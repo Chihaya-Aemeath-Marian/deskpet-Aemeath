@@ -3,7 +3,7 @@ chcp 65001 >nul
 
 REM Optional local override (gitignored): create local-paths.bat with:
 REM   set "GPT_SOVITS_DIR=C:\your\path\to\GPT-SoVITS"
-if exist "%~dp0local-paths.bat" call "%~dp0local-paths.bat"
+if not exist "%GPT_SOVITS_DIR%\api_v2.py" if exist "%~dp0local-paths.bat" call "%~dp0local-paths.bat"
 
 REM Edit this path to your own GPT-SoVITS folder if not using local-paths.bat
 if not defined GPT_SOVITS_DIR set "GPT_SOVITS_DIR=C:\path\to\GPT-SoVITS"

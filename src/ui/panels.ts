@@ -1,4 +1,4 @@
-export function initPanels(recheck: () => void, _toggleGameMode: () => void) {
+export function initPanels(recheck: () => void, _toggleGameMode: () => void, openVoice: () => void) {
   const panels = [...document.querySelectorAll<HTMLElement>('.ui-card')];
   let active = 'talk';
 
@@ -22,6 +22,11 @@ export function initPanels(recheck: () => void, _toggleGameMode: () => void) {
       sync();
     };
   }
+  document.getElementById('tts-settings-link')!.onclick = () => {
+    active = 'settings';
+    sync();
+    openVoice();
+  };
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.isComposing) return;
     if (active) {

@@ -1,3 +1,5 @@
+import { HairRibbonSolver } from './HairRibbonSolver';
+import { SleeveClothSolver } from './SleeveClothSolver';
 import {ModelResources} from './ModelResources';
 import {OutfitLoader,loadOutfit} from './OutfitLoader';
 import {RenderScheduler} from './RenderScheduler';
@@ -64,12 +66,9 @@ interface PmxGrant {
   affectPosition?: boolean;
 }
 
-interface SwayBone {
-  bone: THREE.Bone;
-  rest: THREE.Euler;
-  phase: number;
-  amp: number;
-  axis: 'x' | 'z';
+function pointerGaze(value: number) {
+  const t = (Math.min(1, Math.abs(value)) - .14) / .86;
+  return t <= Number.EPSILON ? 0 : Math.sign(value) * Math.tanh(t ** 1.35 * .88) / Math.tanh(.88);
 }
 
 interface ArmRig {
@@ -101,14 +100,6 @@ interface ArmPoseTarget {
   wz: number;
 }
 
-interface CapeDrapeBone {
-  bone: THREE.Bone;
-  parent: THREE.Bone;
-  restLocalQuat: THREE.Quaternion;
-  restWorldQuat: THREE.Quaternion;
-  strength: number;
-}
-
 function smoothEnvelope(progress: number, fadeIn = 0.2, fadeOut = 0.25): number {
   if (progress <= 0 || progress >= 1) return 0;
   let v = 1;
@@ -138,10 +129,10 @@ class PmxRig {
   protected restQuat = new Map<string, THREE.Quaternion>();
   protected restPos = new Map<string, THREE.Vector3>();
   protected ikSolver: CCDIKSolver | null = null;
-  protected swayBones: SwayBone[] = [];
+  protected hair: HairRibbonSolver | null = null;
   protected leftArmRig: ArmRig | null = null;
   protected rightArmRig: ArmRig | null = null;
-  protected capeDrapeBones: CapeDrapeBone[] = [];
+  protected sleeves: SleeveClothSolver[] = [];
   protected morphDict: Record<string, number> = {};
   protected activeExprPresets: Record<ExpressionId, Record<string, number>> = { ...BASE_EXPRESSION_PRESETS };
   protected activeManagedMorphs: string[] = ALL_MANAGED_NON_VOWEL_MORPHS.slice();
@@ -190,10 +181,12 @@ class PmxRig {
 
     // Measure arm rigs & cape drape bones from clean PMX rest pose before applying standing pose
     mesh.updateMatrixWorld(true);
-    this.initArmRigsAndCapeDrape();
+    this.initArmRigs();
 
+    this.sleeves = SleeveClothSolver.collect(mesh, this.boneMap);
     this.applyRelaxedStandingPose();
-    this.collectSecondarySwayBones();
+    for (const sleeve of this.sleeves) sleeve.update(0, 0, 0);
+    this.hair = new HairRibbonSolver(mesh, this.boneMap);
     // Re-measure in the actual standing pose, after the arm and sleeve adjustments.
     mesh.updateMatrixWorld(true);
     this.restBounds.setFromObject(mesh, true);
@@ -255,7 +248,7 @@ class PmxRig {
     curlSide('右');
   }
 
-  private initArmRigsAndCapeDrape(): void {
+  private initArmRigs(): void {
     const buildArm = (side: 1 | -1, upperName: string, elbowName: string, wristName: string): ArmRig | null => {
       const upper = this.boneMap.get(upperName);
       const elbow = this.boneMap.get(elbowName);
@@ -291,59 +284,6 @@ class PmxRig {
 
     this.leftArmRig = buildArm(1, '左腕', '左ひじ', '左手首');
     this.rightArmRig = buildArm(-1, '右腕', '右ひじ', '右手首');
-
-    // Collect root sleeve-cape drape bones attached to arms (e.g. battle outfit 左袖子_0_0..4)
-    // so they fall naturally with gravity instead of sticking rigidly into the air when arms rise.
-    if (this.mesh?.skeleton) {
-      for (const bone of this.mesh.skeleton.bones) {
-        const parent = bone.parent as THREE.Bone | null;
-        if (!parent || !parent.isBone) continue;
-        const pName = parent.name;
-        if (pName !== '左腕' && pName !== '右腕') continue;
-        const n = bone.name;
-        const isBattleCapeRoot = /^左袖子_0_/.test(n) || /^右袖子_0_/.test(n);
-        if (!isBattleCapeRoot) continue;
-        const restWorldQuat = new THREE.Quaternion();
-        bone.getWorldQuaternion(restWorldQuat);
-        this.capeDrapeBones.push({
-          bone,
-          parent,
-          restLocalQuat: bone.quaternion.clone(),
-          restWorldQuat,
-          strength: 0.78
-        });
-      }
-    }
-  }
-
-  private collectSecondarySwayBones(): void {
-    if (!this.mesh || !this.mesh.skeleton) return;
-    for (const bone of this.mesh.skeleton.bones) {
-      const n = bone.name;
-      const lower = n.toLowerCase();
-      const isRibbon = n.includes('缎带') || n.includes('リボン') || lower.includes('piao');
-      const isHair =
-        n.includes('髪') ||
-        n.includes('发') ||
-        n.includes('呆毛') ||
-        n.includes('アホ毛') ||
-        lower.includes('hair') ||
-        lower.includes('bang');
-      if (!isRibbon && !isHair) continue;
-
-      const numMatch = n.match(/(\d+)/);
-      const chainIdx = numMatch ? Math.min(Number(numMatch[1]), 12) : 1;
-      const rest = this.restEuler.get(n);
-      if (!rest) continue;
-
-      this.swayBones.push({
-        bone,
-        rest: rest.clone(),
-        phase: chainIdx * 0.55 + (n.includes('左') ? 0 : 1.1),
-        amp: isRibbon ? 0.025 + chainIdx * 0.006 : 0.015 + chainIdx * 0.004,
-        axis: isRibbon ? 'z' : 'x'
-      });
-    }
   }
 
   private rebuildExpressionMapForModel(): void {
@@ -493,8 +433,8 @@ export class PmxPetViewer extends PmxRig {
   private nextAutoGazeIn = 3.0;
   private gazeX = 0;
   private gazeY = 0;
-  private prevGazeX = 0;
-  private headVelX = 0;
+  private eyeX = 0;
+  private eyeY = 0;
 
   // Autonomous behavior state machine
   private autoBehavior = true;
@@ -821,22 +761,6 @@ export class PmxPetViewer extends PmxRig {
     rig.wrist.rotation.set(target.wx, target.wy, target.wz);
   }
 
-  private applyCapeDrape(): void {
-    if (this.capeDrapeBones.length === 0) return;
-
-    const pWorld = this.quats[3];
-    const invPWorld = this.quats[4];
-    const gravityLocal = this.quats[5];
-    for (let i = 0; i < this.capeDrapeBones.length; i++) {
-      const cb = this.capeDrapeBones[i];
-      cb.parent.getWorldQuaternion(pWorld);
-      invPWorld.copy(pWorld).invert();
-      // Local rotation that restores the cape bone to its natural downward world orientation
-      gravityLocal.copy(invPWorld).multiply(cb.restWorldQuat).normalize();
-      cb.bone.quaternion.copy(cb.restLocalQuat).slerp(gravityLocal, cb.strength);
-    }
-  }
-
   public setViewMode(mode: ViewMode): void {
     if (this.viewMode !== mode) {
       this.viewMode = mode;
@@ -849,8 +773,12 @@ export class PmxPetViewer extends PmxRig {
     this.snapCamera = true;
   }
 
-  private frameModel(dt: number): void {
+  private frameModel(dt: number, motionEnergy = 0): void {
     if (!this.measurePose) return;
+    // Both procedural IK and VMD poses must settle before the skinned envelope is measured.
+    const lift = this.sleeves.length ? THREE.MathUtils.smoothstep(this.smoothLeftArm.ty,-.92,-.67) : 0;
+    this.hair?.update(dt, this.elapsed, lift);
+    for (const sleeve of this.sleeves) sleeve.update(dt, this.elapsed, this.musicBeat, motionEnergy);
     const bounds = this.frameBounds.copy(this.restBounds).union(this.measurePose());
     for (let i=0;i<this.hitCorners.length;i++) {
       this.hitCorners[i].set(i&4 ? bounds.max.x : bounds.min.x, i&2 ? bounds.max.y : bounds.min.y, i&1 ? bounds.max.z : bounds.min.z);
@@ -883,8 +811,8 @@ export class PmxPetViewer extends PmxRig {
     const rect = this.canvas.getBoundingClientRect();
     const nx = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
     const ny = -(((clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1);
-    this.mouseGazeX = THREE.MathUtils.clamp(nx, -1, 1);
-    this.mouseGazeY = THREE.MathUtils.clamp(ny, -1, 1);
+    this.mouseGazeX = pointerGaze(nx);
+    this.mouseGazeY = pointerGaze(ny);
     this.lastMouseTime = performance.now();
     if (this.isPointOverCharacter(clientX,clientY)) this.scheduler.engage(this.lastMouseTime);
   }
@@ -1029,6 +957,7 @@ export class PmxPetViewer extends PmxRig {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const t = this.elapsed += dt;
 
+    let motionEnergy = 0;
     if (this.mesh) {
     // Official MMDAnimationHelper handles VMD with full PMX IK + Grant accurately
     if (this.mesh && this.vmdActive && this.vmdHelper) {
@@ -1065,8 +994,8 @@ export class PmxPetViewer extends PmxRig {
             this.autoGazeX = (Math.random() - 0.5) * 0.25;
             this.autoGazeY = (Math.random() - 0.5) * 0.2;
           } else {
-            this.autoGazeX = (Math.random() - 0.5) * 1.3;
-            this.autoGazeY = (Math.random() - 0.5) * 0.7;
+            this.autoGazeX = (Math.random() - 0.5) * .76;
+            this.autoGazeY = (Math.random() - 0.5) * .46;
           }
           this.nextAutoGazeIn = 2.4 + Math.random() * 3.8;
         }
@@ -1074,12 +1003,13 @@ export class PmxPetViewer extends PmxRig {
       const targetGX = this.autoBehavior && mouseIdleSec > 3.5 ? this.autoGazeX : this.mouseGazeX;
       const targetGY = this.autoBehavior && mouseIdleSec > 3.5 ? this.autoGazeY : this.mouseGazeY;
 
-      const gazeLerp = 1 - Math.exp(-dt * (mouseIdleSec > 3.5 ? 3.5 : 8));
-      this.prevGazeX = this.gazeX;
+      const gazeLerp = 1 - Math.exp(-dt * 1.9);
+      const eyeLerp = 1 - Math.exp(-dt * 3.4);
+      this.eyeX += (targetGX - this.eyeX) * eyeLerp;
+      this.eyeY += (targetGY - this.eyeY) * eyeLerp;
       this.gazeX += (targetGX - this.gazeX) * gazeLerp;
       this.gazeY += (targetGY - this.gazeY) * gazeLerp;
-      const rawVelX = dt > 0.001 ? (this.gazeX - this.prevGazeX) / dt : 0;
-      this.headVelX += (THREE.MathUtils.clamp(rawVelX, -3, 3) - this.headVelX) * (1 - Math.exp(-dt * 6));
+
 
       // 2. Autonomous stance cycling & random action scheduling
       if (this.autoBehavior && this.lipSync.level < 0.05) {
@@ -1206,10 +1136,10 @@ export class PmxPetViewer extends PmxRig {
       }
 
       addTarget('上半身', breath * 0.018, sway * 0.03, swaySlow * 0.02);
-      addTarget('上半身2', breath * 0.022, this.gazeX * 0.07 + sway * 0.018, sway * 0.014);
-      addTarget('首', -this.gazeY * 0.08, this.gazeX * 0.13, swaySlow * 0.025);
-      addTarget('頭', -this.gazeY * 0.14, this.gazeX * 0.21, -this.gazeX * 0.045 + sway * 0.028);
-      addTarget('両目', -this.gazeY * 0.08, this.gazeX * 0.12, 0);
+      addTarget('上半身2', breath * 0.022, this.gazeX * 0.018 + sway * 0.018, sway * 0.014);
+      addTarget('首', -this.gazeY * 0.024, this.gazeX * 0.040, swaySlow * 0.025);
+      addTarget('頭', -this.gazeY * 0.046, this.gazeX * 0.070, -this.gazeX * 0.014 + sway * 0.028);
+      addTarget('両目', -this.eyeY * 0.055, this.eyeX * 0.085, 0);
 
       addTarget('左肩', 0, 0, breath * 0.018);
       addTarget('右肩', 0, 0, -breath * 0.018);
@@ -1259,7 +1189,6 @@ export class PmxPetViewer extends PmxRig {
       }
 
       // 5. Anatomically exact motions powered by 2-bone analytical arm IK
-      let motionEnergy = 0;
       let yawnMouth = 0;
       let yawnBlink = 0;
 
@@ -1515,7 +1444,7 @@ export class PmxPetViewer extends PmxRig {
         bone.rotation.set(rest.x + cur.x, rest.y + cur.y, rest.z + cur.z);
       }
 
-      // 5.5. Smoothly solve Left & Right 2-bone analytical arm IK + sleeve-cape gravity drape
+      // 5.5. Smoothly solve Left & Right 2-bone analytical arm IK
       lerpArm(this.smoothLeftArm, leftArmTarget, boneLerp);
       lerpArm(this.smoothRightArm, rightArmTarget, boneLerp);
 
@@ -1544,20 +1473,6 @@ export class PmxPetViewer extends PmxRig {
 
       this.solveArmIK(this.leftArmRig, this.smoothLeftArm);
       this.solveArmIK(this.rightArmRig, this.smoothRightArm, rightWorldOverride);
-      this.applyCapeDrape();
-
-      // 6. Hair & ribbon breeze/inertia sway (bounces visibly to music too!)
-      const breezeGain = 1 + motionEnergy * 1.4 + speak * 0.4 + this.musicBeat * 1.6 + this.musicEnergy * 0.7;
-      for (let i = 0; i < this.swayBones.length; i++) {
-        const sb = this.swayBones[i];
-        const wave = Math.sin(t * 2.1 - sb.phase) * sb.amp * breezeGain;
-        const inertia = -this.headVelX * 0.045;
-        if (sb.axis === 'z') {
-          sb.bone.rotation.set(sb.rest.x + wave * 0.4, sb.rest.y, sb.rest.z + wave + inertia);
-        } else {
-          sb.bone.rotation.set(sb.rest.x + wave, sb.rest.y, sb.rest.z + wave * 0.5 + inertia);
-        }
-      }
 
       // 6.5. Solve Foot IK + PMX Grant bones every frame so legs & forearm twists deform naturally!
       this.solveIkAndGrants();
@@ -1603,7 +1518,7 @@ export class PmxPetViewer extends PmxRig {
       this.updateLipSyncOnly(dt, targetPreset['あ'] ?? 0, Math.max(targetPreset['お'] ?? 0, yawnMouth));
     }
 
-    this.frameModel(dt);
+    this.frameModel(dt,motionEnergy);
     this.draw();
   };
 
