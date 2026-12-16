@@ -119,14 +119,14 @@ const DEFAULT_LLM_PROFILES = [
 ];
 
 const DEFAULT_LIGHTING = {
-  brightness: 1.0,
-  warmth: 0.0,
-  rim: 1.0,
-  contrast: 1.04,
-  saturation: 1.08,
-  skinSoft: 0.55,
-  specular: 1.0,
-  lightAngle: 25
+  brightness: 1.04,
+  warmth: 0.06,
+  rim: 0.95,
+  contrast: 1.08,
+  saturation: 1.14,
+  skinSoft: 0.52,
+  specular: 1.05,
+  lightAngle: 28
 };
 
 const DEFAULT_CONFIG = {

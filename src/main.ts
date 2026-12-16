@@ -716,11 +716,11 @@ async function bootstrap() {
   };
 
   // Live lighting & material sliders + one-click look presets + per-part fine-tuning
-  const LOOK_PRESETS: Record<string, LightingConfig> = {
-    standard: { brightness: 1.0, warmth: 0.0, rim: 1.0, contrast: 1.04, saturation: 1.08, skinSoft: 0.55, specular: 1.0, lightAngle: 25 },
-    game:     { brightness: 1.08, warmth: 0.1, rim: 1.4, contrast: 1.12, saturation: 1.16, skinSoft: 0.65, specular: 1.35, lightAngle: 35 },
-    soft:     { brightness: 1.1, warmth: 0.25, rim: 0.85, contrast: 0.94, saturation: 1.02, skinSoft: 0.85, specular: 0.7, lightAngle: 15 },
-    night:    { brightness: 0.92, warmth: -0.45, rim: 1.5, contrast: 1.1, saturation: 1.1, skinSoft: 0.5, specular: 1.25, lightAngle: -30 }
+  const LOOK_PRESETS: Record<string, Required<Omit<LightingConfig, 'parts'>>> = {
+    standard: { brightness: 1.04, warmth: 0.06, rim: 0.95, contrast: 1.08, saturation: 1.14, skinSoft: 0.52, specular: 1.05, lightAngle: 28 },
+    game:     { brightness: 1.10, warmth: 0.08, rim: 1.18, contrast: 1.13, saturation: 1.22, skinSoft: 0.46, specular: 1.28, lightAngle: 35 },
+    soft:     { brightness: 1.08, warmth: 0.38, rim: 0.78, contrast: 0.98, saturation: 1.06, skinSoft: 0.84, specular: 0.72, lightAngle: 18 },
+    night:    { brightness: 0.88, warmth: -0.54, rim: 1.32, contrast: 1.1, saturation: 1.16, skinSoft: 0.48, specular: 1.18, lightAngle: -32 }
   };
 
   const readLightingFromUI = (): LightingConfig => ({
@@ -750,14 +750,14 @@ async function bootstrap() {
   };
 
   const syncLightingInputs = (l?: Partial<LightingConfig>) => {
-    cfgLightBright.value = String(l?.brightness ?? 1.0);
-    cfgLightWarm.value = String(l?.warmth ?? 0.0);
-    cfgLightRim.value = String(l?.rim ?? 1.0);
-    cfgLightContrast.value = String(l?.contrast ?? 1.04);
-    cfgLightSat.value = String(l?.saturation ?? 1.08);
-    cfgLightSkin.value = String(l?.skinSoft ?? 0.55);
-    cfgLightSpec.value = String(l?.specular ?? 1.0);
-    cfgLightAngle.value = String(l?.lightAngle ?? 25);
+    cfgLightBright.value = String(l?.brightness ?? LOOK_PRESETS.standard.brightness);
+    cfgLightWarm.value = String(l?.warmth ?? LOOK_PRESETS.standard.warmth);
+    cfgLightRim.value = String(l?.rim ?? LOOK_PRESETS.standard.rim);
+    cfgLightContrast.value = String(l?.contrast ?? LOOK_PRESETS.standard.contrast);
+    cfgLightSat.value = String(l?.saturation ?? LOOK_PRESETS.standard.saturation);
+    cfgLightSkin.value = String(l?.skinSoft ?? LOOK_PRESETS.standard.skinSoft);
+    cfgLightSpec.value = String(l?.specular ?? LOOK_PRESETS.standard.specular);
+    cfgLightAngle.value = String(l?.lightAngle ?? LOOK_PRESETS.standard.lightAngle);
   };
 
   const applyLightingFromUI = () => {
@@ -765,11 +765,11 @@ async function bootstrap() {
     cfgLightBrightVal.textContent = lighting.brightness.toFixed(2);
     cfgLightWarmVal.textContent = lighting.warmth.toFixed(2);
     cfgLightRimVal.textContent = lighting.rim.toFixed(2);
-    cfgLightContrastVal.textContent = (lighting.contrast ?? 1.04).toFixed(2);
-    cfgLightSatVal.textContent = (lighting.saturation ?? 1.08).toFixed(2);
-    cfgLightSkinVal.textContent = (lighting.skinSoft ?? 0.55).toFixed(2);
-    cfgLightSpecVal.textContent = (lighting.specular ?? 1.0).toFixed(2);
-    cfgLightAngleVal.textContent = `${Math.round(lighting.lightAngle ?? 25)}°`;
+    cfgLightContrastVal.textContent = (lighting.contrast ?? LOOK_PRESETS.standard.contrast).toFixed(2);
+    cfgLightSatVal.textContent = (lighting.saturation ?? LOOK_PRESETS.standard.saturation).toFixed(2);
+    cfgLightSkinVal.textContent = (lighting.skinSoft ?? LOOK_PRESETS.standard.skinSoft).toFixed(2);
+    cfgLightSpecVal.textContent = (lighting.specular ?? LOOK_PRESETS.standard.specular).toFixed(2);
+    cfgLightAngleVal.textContent = `${Math.round(lighting.lightAngle ?? LOOK_PRESETS.standard.lightAngle)}°`;
     api.stage({type:'setLighting',args:[lighting]});
   };
 

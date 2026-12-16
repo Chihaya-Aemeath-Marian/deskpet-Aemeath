@@ -75,7 +75,7 @@ test('legacy paths survive appearance changes and switching by ID', t => {
   assert.deepEqual([old.theme,old.uiLang,old.activeLang,old.zhScript], ['snow','ja','en','zh-Hans']);
   saveConfig({theme:'cosmos',uiLang:'ko',lighting:{rim:0}});
   assert.equal(loadConfig().activeLang, 'en');
-  assert.equal(loadConfig().lighting.brightness,1);
+  assert.equal(loadConfig().lighting.brightness,1.04);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).outfits,outfits);
   saveConfig({activeOutfitId:'battle'});
   assert.equal(loadConfig().pmxPath, outfits[1].pmxPath);

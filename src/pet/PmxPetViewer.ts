@@ -10,6 +10,7 @@ import {OutfitLoader,loadOutfit} from './OutfitLoader';
 import {RenderScheduler} from './RenderScheduler';
 import * as THREE from 'three';
 import { framing, poseEnvelope } from './framing';
+import { OutlineEffect } from 'three/examples/jsm/effects/OutlineEffect.js';
 import { MMDLoader } from 'three/examples/jsm/loaders/MMDLoader.js';
 import { TGALoader } from 'three/examples/jsm/loaders/TGALoader.js';
 import { CCDIKSolver } from 'three/examples/jsm/animation/CCDIKSolver.js';
@@ -95,7 +96,7 @@ class Pursuit {
   }
 }
 
-const LIGHT = { fill: 1.42, key: 0.89, rim: 0.52 };
+const LIGHT = { fill: 0.88, key: 1.56, rim: 0.68 };
 
 interface ArmRig {
   side: 1 | -1; // +1 = Left (+X), -1 = Right (-X)
@@ -277,18 +278,9 @@ class PmxRig {
       bone.rotation.copy(rest);
     };
 
-    // Graceful Aemeath standing posture: subtle hip contrapposto, poised torso S-curve,
-    // delicate sloped shoulders, and classic anime graceful finger cascade (middle/ring softer curl, index/pinky lifted)
-    adjust('下半身', 0.045, 0.14, -0.04);
-    adjust('上半身', -0.022, 0.095, -0.06);
-    adjust('上半身1', 0.065, -0.08, 0.055);
-    adjust('上半身2', 0.022, -0.02, 0.016);
-    adjust('首', -0.08, -0.012, -0.014);
-    adjust('頭', 0.075, 0.008, 0.038);
-
-    // Delicate, naturally sloped shoulders
-    adjust('左肩', -0.002, 0.11, -0.085);
-    adjust('右肩', -0.006, 0.01, 0.055);
+    // Keep the authored neutral spine and hips across all three skeletons.
+    adjust('左肩', 0, 0, -0.042);
+    adjust('右肩', 0, 0, 0.042);
 
     // Graceful anime standing hand silhouette (index & pinky gently poised, middle & ring softly deeper curl)
     const curlSide = (side: '左' | '右') => {
@@ -407,7 +399,7 @@ export class PmxPetViewer extends PmxRig {
     this.onHover = callback;
   }
   private draw() {
-    this.renderer.render(this.scene,this.camera);
+    this.outline.render(this.scene, this.camera);
     const callback = this.onHover;
     if (!callback) return;
     this.onHover = undefined;
@@ -444,6 +436,7 @@ export class PmxPetViewer extends PmxRig {
     }
   }
   private canvas: HTMLCanvasElement;
+  private readonly outline: OutlineEffect;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -460,8 +453,8 @@ export class PmxPetViewer extends PmxRig {
   private vmdHelper: MMDAnimationHelper | null = null;
   private ikControlledBones = new Set<string>(['左足', '右足', '左ひざ', '右ひざ', '左足首', '右足首']);
 
-  private smoothLeftArm: ArmPoseTarget = { tx: 0.25, ty: -0.92, tz: 0.08, px: 0.35, py: -0.35, pz: -0.87, twist: 0.0, wx: 0, wy: 0, wz: 0 };
-  private smoothRightArm: ArmPoseTarget = { tx: -0.23, ty: -0.91, tz: 0.11, px: -0.35, py: -0.35, pz: -0.87, twist: 0.0, wx: 0, wy: 0, wz: 0 };
+  private smoothLeftArm: ArmPoseTarget = { tx: 0.295, ty: -0.87, tz: 0.075, px: 0.08, py: -0.22, pz: -0.97, twist: 0.14, wx: 0.025, wy: 0.09, wz: 0.17 };
+  private smoothRightArm: ArmPoseTarget = { tx: -0.295, ty: -0.87, tz: 0.075, px: -0.08, py: -0.22, pz: -0.97, twist: -0.14, wx: 0.025, wy: -0.09, wz: -0.17 };
 
   private musicBeat = 0;
   private musicEnergy = 0;
@@ -601,8 +594,13 @@ export class PmxPetViewer extends PmxRig {
     this.updateRatio(performance.now());
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.outline = new OutlineEffect(this.renderer, {
+      defaultThickness: 0.00058,
+      defaultColor: [0.32, 0.16, 0.22],
+      defaultAlpha: 0.70
+    });
 
     this.scene = new THREE.Scene();
     this.scene.add(this.modelGroup);
@@ -611,15 +609,15 @@ export class PmxPetViewer extends PmxRig {
     this.camera.position.copy(this.cameraTargetPos);
     this.camera.lookAt(this.currentLook);
 
-    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8d8ee, LIGHT.fill);
+    this.hemiLight = new THREE.HemisphereLight(0xfff9fc, 0xcbd2eb, LIGHT.fill);
     this.hemiLight.position.set(0, 25, 0);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfffaf4, LIGHT.key);
+    this.keyLight = new THREE.DirectionalLight(0xfffbf6, LIGHT.key);
     this.keyLight.position.set(8, 18, 16);
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xdce8ff, LIGHT.rim);
+    this.rimLight = new THREE.DirectionalLight(0xffe8f4, LIGHT.rim);
     this.rimLight.position.set(-10, 14, -12);
     this.scene.add(this.rimLight);
 
@@ -1153,14 +1151,15 @@ export class PmxPetViewer extends PmxRig {
     this.keyLight.position.set(Math.sin(rad) * keyDist, 18, Math.cos(rad) * keyDist);
     this.rimLight.position.set(-Math.sin(rad) * 14, 15, -Math.cos(rad) * 12);
 
-    this.hemiLight.intensity = LIGHT.fill * b;
-    this.keyLight.intensity = LIGHT.key * b;
-    this.rimLight.intensity = LIGHT.rim * b * r;
-    this.renderer.toneMappingExposure = 0.92 + b * 0.14;
+    const lightScale = Math.pow(b, 0.55);
+    this.hemiLight.intensity = LIGHT.fill * lightScale;
+    this.keyLight.intensity = LIGHT.key * lightScale;
+    this.rimLight.intensity = LIGHT.rim * lightScale * r;
+    this.renderer.toneMappingExposure = 1.08 * Math.pow(b, 0.75);
 
     // Warmth shifts key & hemisphere lights between cool starlight (-1) and warm sunset (+1)
-    const keyColor = new THREE.Color(0xfffaf4);
-    const skyColor = new THREE.Color(0xffffff);
+    const keyColor = new THREE.Color(0xfffbf6);
+    const skyColor = new THREE.Color(0xfff9fc);
     if (w > 0) {
       keyColor.lerp(new THREE.Color(0xffd2a6), w * 0.65);
       skyColor.lerp(new THREE.Color(0xfff0e2), w * 0.45);
@@ -1463,7 +1462,7 @@ export class PmxPetViewer extends PmxRig {
       }
 
       // When blending out of a VMD, reset all bones & morphs to clean standing base each frame
-      // BEFORE idle targets run, so unmanaged VMD bones (e.g. 腕捩/手捩/腰/上半身1/つま先) & morphs
+      // BEFORE idle targets run, so unmanaged VMD bones (e.g. 腕捩/手捩/腰/つま先) & morphs
       // cleanly converge to 100% standing rest instead of accumulating toward the VMD snapshot!
       if (this.vmdExitQuats) {
         for (const [name, bone] of this.boneMap.entries()) {
@@ -1498,35 +1497,35 @@ export class PmxPetViewer extends PmxRig {
       const microR = micro(1.1);
       const speak = this.lipSync.level;
 
-      // Scale contrapposto weight shift proportionally to model height (adult vs child)
+      // Scale idle weight shift proportionally to model height (adult vs child)
       const bodyScale = THREE.MathUtils.clamp(this.modelHeight / 17.5, 0.72, 1.05);
       let centerDy = (-0.08 + breath * 0.055 + micro(0.4) * 0.018) * bodyScale;
-      let centerDx = (-0.08 + sway * 0.11 + micro(1.7) * 0.035) * bodyScale;
+      let centerDx = (sway * 0.035 + micro(1.7) * 0.010) * bodyScale;
 
       // Default standing arms anchored to poised silhouette with subtle asynchronous living micro-float
       const leftArmTarget: ArmPoseTarget = {
-        tx: 0.30 + sway * 0.015 + microL * 0.008,
+        tx: 0.295 + sway * 0.015 + microL * 0.008,
         ty: -0.87 + breath * 0.016 + microL * 0.006,
-        tz: 0.07 + microL * 0.010,
+        tz: 0.075 + microL * 0.010,
         px: 0.08,
         py: -0.22,
         pz: -0.97,
         twist: 0.14 + microL * 0.018,
-        wx: 0.02 + microL * 0.016,
+        wx: 0.025 + microL * 0.016,
         wy: 0.09 + microL * 0.012,
-        wz: 0.18 + microL * 0.018
+        wz: 0.17 + microL * 0.018
       };
       const rightArmTarget: ArmPoseTarget = {
-        tx: -0.29 + sway * 0.015 + microR * 0.008,
+        tx: -0.295 + sway * 0.015 - microR * 0.008,
         ty: -0.87 + breath * 0.016 + microR * 0.006,
-        tz: 0.08 + microR * 0.010,
+        tz: 0.075 + microR * 0.010,
         px: -0.08,
         py: -0.22,
         pz: -0.97,
         twist: -0.14 - microR * 0.018,
-        wx: 0.03 + microR * 0.016,
+        wx: 0.025 + microR * 0.016,
         wy: -0.09 - microR * 0.012,
-        wz: -0.16 - microR * 0.018
+        wz: -0.17 - microR * 0.018
       };
       let rightWorldOverride: THREE.Vector3 | undefined;
       let rightWorldBlend = 0;
@@ -1542,40 +1541,31 @@ export class PmxPetViewer extends PmxRig {
       const wAt = this.stanceWeights.attentive;
       const wSw = this.stanceWeights.gentleSway;
 
-      if (wRL > 0.001) {
-        centerDx -= 0.07 * wRL * bodyScale;
-        addTarget('上半身', 0.006 * wRL, 0.022 * wRL, -0.012 * wRL);
-        addTarget('頭', 0.006 * wRL, -0.015 * wRL, 0.022 * wRL);
-        rightArmTarget.tz += 0.015 * wRL;
-      }
-      if (wRR > 0.001) {
-        centerDx += 0.08 * wRR * bodyScale;
-        addTarget('上半身', 0.006 * wRR, -0.028 * wRR, 0.014 * wRR);
-        addTarget('上半身2', -0.006 * wRR, -0.018 * wRR, 0.008 * wRR);
-        addTarget('頭', 0, 0.025 * wRR, -0.028 * wRR);
-        leftArmTarget.tz += 0.015 * wRR;
-      }
+      const shift = wRR - wRL;
+      centerDx += 0.032 * shift * bodyScale;
+      addTarget('上半身', 0, -0.004 * shift, 0.002 * shift);
+      addTarget('頭', 0, 0.004 * shift, -0.003 * shift);
       if (wAt > 0.001) {
         centerDy -= 0.035 * wAt * bodyScale;
-        addTarget('上半身2', 0.015 * wAt, -0.01 * wAt, 0.005 * wAt);
-        addTarget('頭', -0.01 * wAt, 0.01 * wAt, -0.016 * wAt);
+        addTarget('上半身2', 0.015 * wAt, 0, 0);
+        addTarget('頭', -0.01 * wAt, 0, 0);
         leftArmTarget.tz += 0.025 * wAt;
         rightArmTarget.tz += 0.025 * wAt;
       }
       if (wSw > 0.001) {
         const g = Math.sin(t * 0.95);
-        centerDx += g * 0.11 * wSw * bodyScale;
-        addTarget('上半身', 0, g * 0.024 * wSw, g * 0.018 * wSw);
-        addTarget('頭', 0, -g * 0.018 * wSw, -g * 0.026 * wSw);
+        centerDx += g * 0.055 * wSw * bodyScale;
+        addTarget('上半身', 0, g * 0.008 * wSw, g * 0.005 * wSw);
+        addTarget('頭', 0, -g * 0.008 * wSw, -g * 0.008 * wSw);
         leftArmTarget.tx += g * 0.014 * wSw;
         rightArmTarget.tx += g * 0.014 * wSw;
       }
 
-      addTarget('下半身', micro(0.2) * 0.008, sway * 0.018, swaySlow * 0.012);
-      addTarget('上半身', breath * 0.022, sway * 0.026 + micro(0.5) * 0.008, swaySlow * 0.018);
-      addTarget('上半身2', breathChest * 0.026, sway * 0.016, sway * 0.014 + micro(0.8) * 0.007);
-      addTarget('首', -breathChest * 0.008, micro(1.2) * 0.009, swaySlow * 0.020);
-      addTarget('頭', -breathChest * 0.014 + micro(1.5) * 0.010, micro(0.3) * 0.012, sway * 0.024 + micro(2.1) * 0.010);
+      addTarget('下半身', micro(0.2) * 0.008, sway * 0.005, swaySlow * 0.002);
+      addTarget('上半身', breath * 0.022, sway * 0.005 + micro(0.5) * 0.002, swaySlow * 0.002);
+      addTarget('上半身2', breathChest * 0.026, sway * 0.004, sway * 0.003 + micro(0.8) * 0.001);
+      addTarget('首', -breathChest * 0.008, micro(1.2) * 0.004, swaySlow * 0.004);
+      addTarget('頭', -breathChest * 0.014 + micro(1.5) * 0.010, micro(0.3) * 0.006, sway * 0.006 + micro(2.1) * 0.003);
       addTarget('両目', this.glanceY, this.glanceX, 0);
       addTarget('左肩', 0, microL * 0.008, breathShoulder * 0.022);
       addTarget('右肩', 0, -microR * 0.008, -breathShoulder * 0.022);
@@ -1830,6 +1820,7 @@ export class PmxPetViewer extends PmxRig {
             unfurlAt(0.105)
           ];
           const wristArch = unfurlAt(0.04);
+          // Reach slightly forward to keep the falling sleeves clear of the upper arms.
           centerDy += (0.09 * env - 0.07 * exhale) * bodyScale;
           addTarget('上半身', -0.075 * env, 0, 0);
           addTarget('上半身2', -0.065 * env, 0, 0);
@@ -1838,12 +1829,12 @@ export class PmxPetViewer extends PmxRig {
           addTarget('右肩', 0, 0, -0.16 * env);
           lerpArm(
             leftArmTarget,
-            { tx: 0.26, ty: 0.84, tz: 0.28, px: 0.62, py: -0.25, pz: 0.55, twist: -0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: 0.12 },
+            { tx: 0.26, ty: 0.84, tz: 0.40, px: 0.62, py: -0.25, pz: 0.55, twist: -0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: 0.12 },
             env
           );
           lerpArm(
             rightArmTarget,
-            { tx: -0.26, ty: 0.84, tz: 0.28, px: -0.62, py: -0.25, pz: 0.55, twist: 0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: -0.12 },
+            { tx: -0.26, ty: 0.84, tz: 0.40, px: -0.62, py: -0.25, pz: 0.55, twist: 0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: -0.12 },
             env
           );
           // Cozy stretch curl while raising arms
