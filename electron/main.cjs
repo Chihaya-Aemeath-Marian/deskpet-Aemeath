@@ -268,6 +268,14 @@ function cleanupAudioCache(clearAll = false) {
 const {visibility, stageConfig, dockBounds, characterMenu} = require('./windows.cjs');
 const {startFullscreenWatch} = require('./fullscreen-watch.cjs');
 let petWindow, controlWindow;
+let petAnchor = null;
+function syncPetAnchor(rect) {
+  if (!rect) return;
+  petAnchor = {
+    cx: rect.x + rect.width / 2,
+    bottom: rect.y + rect.height
+  };
+}
 const state = {version:0, gameMode:false, appHidden:false, controlVisible:true, petHidden:false, alwaysOnTop:true};
 let manualGameMode = false;
 let autoGameMode = false;
@@ -370,7 +378,9 @@ function redock() {
 }
 function recoverDisplays() {
   const pet = petWindow.getBounds();
-  petWindow.setBounds(anchoredBounds(pet,pet.width,pet.height,screen.getDisplayMatching(pet).workArea));
+  const nextPet = anchoredBounds(pet,pet.width,pet.height,screen.getDisplayMatching(pet).workArea);
+  petWindow.setBounds(nextPet);
+  syncPetAnchor(nextPet);
   const rect = controlWindow.getBounds();
   const work = screen.getDisplayMatching(rect).workArea;
   if (rect.x < work.x || rect.y < work.y || rect.x + rect.width > work.x + work.width ||
@@ -437,6 +447,7 @@ function createTray() {
           const workArea = screen.getPrimaryDisplay().workArea;
           const [w, h] = petWindow.getSize();
           petWindow.setPosition(workArea.x + workArea.width - w - 24, workArea.y + workArea.height - h - 12);
+          syncPetAnchor(petWindow.getBounds());
           queueBounds(petWindow);
         }
       },
@@ -663,11 +674,25 @@ let resizeStripTimer;
 function resizeWindowAnchored(win, nextW, nextH) {
   if (!win) return;
   const bounds = win.getBounds();
+  const refCx = win === petWindow && petAnchor ? petAnchor.cx : bounds.x + bounds.width / 2;
+  const refBottom = win === petWindow && petAnchor ? petAnchor.bottom : bounds.y + bounds.height;
   const display = screen.getDisplayNearestPoint({
-    x: Math.round(bounds.x + bounds.width / 2),
-    y: Math.round(bounds.y + bounds.height / 2)
+    x: Math.round(refCx),
+    y: Math.round(refBottom - bounds.height / 2)
   });
-  win.setBounds(anchoredBounds(bounds, nextW, nextH, display.workArea));
+  const work = display.workArea;
+  if (win === petWindow && petAnchor) {
+    const sized = anchoredBounds(bounds, nextW, nextH, work);
+    // Keep character's true body center (cx) & feet (bottom) fixed in place!
+    // Allow invisible transparent side padding to overhang the screen edge so
+    // zooming in a corner never shoves the character toward screen center.
+    const clampedCx = Math.max(work.x + 80, Math.min(petAnchor.cx, work.x + work.width - 80));
+    const x = Math.round(clampedCx - sized.width / 2);
+    const y = Math.max(work.y, Math.min(Math.round(petAnchor.bottom - sized.height), work.y + work.height - sized.height));
+    win.setBounds({ x, y, width: sized.width, height: sized.height });
+  } else {
+    win.setBounds(anchoredBounds(bounds, nextW, nextH, work));
+  }
   queueBounds(win);
   if (process.platform === 'win32') {
     clearTimeout(resizeStripTimer);
@@ -685,6 +710,7 @@ function createWindow() {
 
   const display = screen.getDisplayNearestPoint({x: Math.round(x + w / 2), y: Math.round(y + h / 2)});
   const initial = anchoredBounds({x, y, width:w, height:h}, w, h, display.workArea);
+  syncPetAnchor(initial);
   Menu.setApplicationMenu(null);
 
   const options = {
@@ -889,6 +915,7 @@ app.whenReady().then(() => {
     if (state.gameMode || !win || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
     const [x, y] = win.getPosition();
     win.setPosition(Math.round(x + dx), Math.round(y + dy));
+    if (win === petWindow) syncPetAnchor(win.getBounds());
     queueBounds(win);
   });
   ipcMain.handle('set-window-size', (e, width, height) => {
@@ -939,6 +966,33 @@ app.whenReady().then(() => {
     const targetDir = dirPath || loadConfig().vmdDir;
     if (!targetDir || !fs.existsSync(targetDir)) return [];
     const results = [];
+    const propNameRe = /(mic|mike|prop|weapon|item|マイク|話筒|话筒|麦克风|麥克風|道具|武器|小物)/i;
+    const audioExtRe = /\.(mp3|wav|ogg|m4a|flac)$/i;
+
+    const findCompanionPmx = (dir) => {
+      try {
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const e of entries) {
+          if (e.isFile() && /\.pm[xd]$/i.test(e.name)) return path.join(dir, e.name);
+        }
+        for (const e of entries) {
+          if (!e.isDirectory()) continue;
+          const sub = path.join(dir, e.name);
+          try {
+            const subEntries = fs.readdirSync(sub, { withFileTypes: true });
+            for (const se of subEntries) {
+              if (se.isFile() && /\.pm[xd]$/i.test(se.name)) return path.join(sub, se.name);
+            }
+          } catch {
+            // ignore unreadable subfolder
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return undefined;
+    };
+
     const walk = (dir, depth = 0) => {
       if (depth > 2) return;
       let entries = [];
@@ -947,6 +1001,8 @@ app.whenReady().then(() => {
       } catch {
         return;
       }
+      const vmds = [];
+      const audios = [];
       for (const entry of entries) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
@@ -957,11 +1013,34 @@ app.whenReady().then(() => {
           try {
             const stat = fs.statSync(full);
             if (stat.size < 512) continue;
+            vmds.push({ name: entry.name.replace(/\.vmd$/i, ''), path: full, size: stat.size });
           } catch {
             continue;
           }
-          results.push({ name: entry.name.replace(/\.vmd$/i, ''), path: full });
+        } else if (entry.isFile() && audioExtRe.test(entry.name)) {
+          audios.push({ name: entry.name.replace(audioExtRe, ''), path: full });
         }
+      }
+
+      if (vmds.length === 0) return;
+      const propVmds = vmds.filter((v) => propNameRe.test(v.name));
+      const charVmds = vmds.filter((v) => !propNameRe.test(v.name));
+      const primaryList = charVmds.length > 0 ? charVmds : vmds;
+      const companionPropVmd = charVmds.length > 0 && propVmds.length > 0 ? propVmds[0].path : undefined;
+      const companionPropPmx = companionPropVmd ? findCompanionPmx(dir) : undefined;
+
+      for (const item of primaryList) {
+        const exactAudio = audios.find((a) => a.name.toLowerCase() === item.name.toLowerCase());
+        const audioPath = exactAudio ? exactAudio.path : (audios.length > 0 ? audios[0].path : undefined);
+        const entry = { name: item.name, path: item.path };
+        if (companionPropPmx && companionPropVmd) {
+          entry.propPmxPath = companionPropPmx;
+          entry.propVmdPath = companionPropVmd;
+        }
+        if (audioPath) {
+          entry.audioPath = audioPath;
+        }
+        results.push(entry);
       }
     };
     walk(targetDir, 0);

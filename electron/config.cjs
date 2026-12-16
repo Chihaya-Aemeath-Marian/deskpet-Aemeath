@@ -121,7 +121,12 @@ const DEFAULT_LLM_PROFILES = [
 const DEFAULT_LIGHTING = {
   brightness: 1.0,
   warmth: 0.0,
-  rim: 1.0
+  rim: 1.0,
+  contrast: 1.04,
+  saturation: 1.08,
+  skinSoft: 0.55,
+  specular: 1.0,
+  lightAngle: 25
 };
 
 const DEFAULT_CONFIG = {
@@ -129,6 +134,7 @@ const DEFAULT_CONFIG = {
   activeOutfitId: 'uniform',
   outfits: DEFAULT_OUTFITS,
   vmdDir: path.join(APP_ROOT, 'motions'),
+  vmdVolume: 0.85,
   autoBehavior: true,
   reminderMinutes: 60,
   longTermMemoryEnabled: true,
@@ -279,10 +285,31 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
   }
   const activeLlm = llmProfiles.find((p) => p.id === activeLlmId) || llmProfiles[0];
 
+  const rawParts = merged.lighting?.parts && typeof merged.lighting.parts === 'object' ? merged.lighting.parts : {};
+  const parts = {};
+  for (const partId of ['face', 'eye', 'skin', 'hair', 'cloth', 'accent']) {
+    const p = rawParts[partId];
+    if (p && typeof p === 'object') {
+      parts[partId] = {
+        brightness: Number(p.brightness ?? 1.0),
+        saturation: Number(p.saturation ?? 1.0),
+        rim: Number(p.rim ?? 1.0),
+        specular: Number(p.specular ?? 1.0),
+        glow: Number(p.glow ?? 1.0)
+      };
+    }
+  }
+
   const lighting = {
     brightness: Number(merged.lighting?.brightness ?? DEFAULT_LIGHTING.brightness),
     warmth: Number(merged.lighting?.warmth ?? DEFAULT_LIGHTING.warmth),
-    rim: Number(merged.lighting?.rim ?? DEFAULT_LIGHTING.rim)
+    rim: Number(merged.lighting?.rim ?? DEFAULT_LIGHTING.rim),
+    contrast: Number(merged.lighting?.contrast ?? DEFAULT_LIGHTING.contrast),
+    saturation: Number(merged.lighting?.saturation ?? DEFAULT_LIGHTING.saturation),
+    skinSoft: Number(merged.lighting?.skinSoft ?? DEFAULT_LIGHTING.skinSoft),
+    specular: Number(merged.lighting?.specular ?? DEFAULT_LIGHTING.specular),
+    lightAngle: Number(merged.lighting?.lightAngle ?? DEFAULT_LIGHTING.lightAngle),
+    ...(Object.keys(parts).length > 0 ? { parts } : {})
   };
 
   return {
@@ -290,6 +317,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     activeOutfitId: activeOutfit.id,
     outfits,
     vmdDir: merged.vmdDir || path.join(APP_ROOT, 'motions'),
+    vmdVolume: typeof merged.vmdVolume === 'number' ? Math.max(0, Math.min(1, merged.vmdVolume)) : 0.85,
     autoBehavior: merged.autoBehavior !== false,
     reminderMinutes: typeof merged.reminderMinutes === 'number' ? merged.reminderMinutes : 60,
     longTermMemoryEnabled: merged.longTermMemoryEnabled !== false,

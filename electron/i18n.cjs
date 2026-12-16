@@ -21,7 +21,7 @@ const labels = {
   previewFailed: {"zh": "试听失败，请检查参考音频和台词", "ja": "試聴できません。参照音声とテキストを確認してください", "en": "Preview failed. Check the reference clip and transcript.", "ko": "미리 듣기 실패. 참조 음성과 대사를 확인하세요."},
   openVoiceSettings: {"zh": "点击前往语音设置", "ja": "クリックして音声設定を開く", "en": "Click to open voice settings", "ko": "클릭하여 음성 설정 열기"},
   motionTitle: {"zh": "动作目录", "ja": "モーションフォルダ", "en": "Motion folder", "ko": "모션 폴더"},
-  motionHint: {"zh": "放入 .vmd 文件后，可在表情面板随机播放动作。", "ja": ".vmd ファイルを入れると表情パネルでランダム再生できます。", "en": "Add .vmd files here to play random motions from the Expressions panel.", "ko": ".vmd 파일을 넣으면 표정 패널에서 무작위로 재생할 수 있습니다."},
+  motionHint: {"zh": "放入 .vmd 后可在表情面板选择或随机播放（同文件夹内的道具 .pmx/.vmd 与伴奏音频会自动同步）。", "ja": ".vmd を入れると表情パネルから選択／ランダム再生できます（同フォルダ内の道具 .pmx/.vmd や伴奏音声も自動連動）。", "en": "Drop .vmd files here to pick or shuffle from Expressions (companion prop .pmx/.vmd and audio in the same folder sync automatically).", "ko": ".vmd 파일을 넣으면 표정 패널에서 선택/무작위 재생할 수 있습니다(같은 폴더의 소품 .pmx/.vmd 및 음원 자동 연동)."},
   motionDir: {"zh": "VMD 动作目录", "ja": "VMD フォルダ", "en": "VMD folder", "ko": "VMD 모션 폴더"},
   gameMode: {"zh": "游戏模式（点击穿透）", "ja": "ゲームモード（クリック透過）", "en": "Game mode (click-through)", "ko": "게임 모드(클릭 통과)"},
   gameModeOn: {"zh": "游戏模式已开启，按 Alt+Shift+G 或点击托盘图标退出", "ja": "ゲームモード ON（Alt+Shift+G またはトレイアイコンで解除）", "en": "Game mode on. Press Alt+Shift+G or click the tray icon to exit.", "ko": "게임 모드가 켜졌습니다. Alt+Shift+G 또는 트레이 아이콘으로 해제하세요."},

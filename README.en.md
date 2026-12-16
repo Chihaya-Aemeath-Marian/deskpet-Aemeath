@@ -17,18 +17,23 @@ Supports real-time lip-synced speech synthesis via **GPT-SoVITS v2Pro** (also wo
 ### 1. 3D PMX Viewer & Animation
 * **Split-Window Transparent Always-on-Top Layout**:
   * Separates the 3D character stage and the floating control dock/panels with full click-through on transparent areas. Drag either the character or the dock anywhere on your desktop (double-click the top dock handle to re-dock beside the character).
-  * **Smooth Full / Bust Camera Zoom**: One-click switch between Full Body and Bust with smooth camera easing; adjust character scale (`50%–200%`) via mouse wheel or settings slider.
+  * **Smooth Full / Bust Camera Zoom & Corner-Safe Scaling**: One-click switch between Full Body and Bust with smooth camera easing; adjust character scale (`50%–200%`) via mouse wheel or settings slider without drifting when parked in a screen corner.
   * **Character Right-Click Menu**: Right-click the character anytime for Always on Top, Game Mode, Hide Character, Hide/Show UI only, Reset Size, and Hide to Tray.
-* **Natural Standing Pose & Autonomous Behavior**:
-  * Contrapposto leg stance via `CCDIKSolver`, 2-bone analytical arm IK, blinking, breathing, hair/ribbon secondary sway, sleeve-cape gravity drape, and cursor gaze tracking.
-  * Autonomous behavior state machine (wandering gaze, idle stance cycling, time-of-day reactions such as yawning/stretching) + **random `.vmd` motion playback** from the `motions/` folder.
-* **Seamless Entrance, Exit & Outfit Switching**: Smooth transitions and localized voice lines on startup, outfit switching (multiple `.pmx` models supported), and quit.
-* **Interactive Hit Zones & Real-Time Lighting**: Head-patting (left-right swipe/click), cheek tap, and body tap reactions, plus live brightness, warmth, and rim light sliders.
+* **Natural Standing Pose, Hand Choreography & Autonomous Behavior**:
+  * Graceful default standing pose with multi-harmonic living breathing & micro-sway, 2-bone analytical arm IK, expressive finger choreography, blinking, hair/ribbon secondary sway, sleeve & skirt cloth simulation, and eyeball + head cursor gaze tracking.
+  * Autonomous behavior state machine (wandering gaze, smooth cross-faded idle stances, time-of-day reactions such as yawning/stretching).
+* **Enhanced `.vmd` Playback with Companion Props & Backing Audio**:
+  * **Expressions VMD Picker & Volume**: Select and play any `.vmd` from the dropdown, shuffle, refresh live, and adjust **VMD volume (`0%–100%`)**.
+  * **Auto-Paired Props & Audio**: Placing a companion prop `.pmx`/`.vmd` and audio track (`.mp3 / .wav / .ogg / .m4a / .flac`) in the same subfolder syncs them automatically (`✦` / `♪` badges in the list + automatic palm-grip alignment). See `motions/HOW_TO_USE.md` for folder examples.
+  * **FK/IK Leg Auto-Detection & Smooth Exit SLERP**: Automatically handles both FK-leg and IK-leg VMDs, and smoothly cross-fades the full skeleton and facial morphs back to the standing pose over 0.78s when any VMD ends or stops.
+* **Per-Part Anime Material Enhancer & Real-Time Lighting**:
+  * Auto-classifies PMX materials into parts with **4 look presets** (Standard / Game / Soft / Night), 8 global controls, and **per-part tabs (`All / Face / Eye / Skin / Hair / Cloth / Accent`)** for live fine-tuning.
+* **Seamless Entrance, Exit, Outfit Switching & Hit Zones**: Smooth transitions and localized voice lines on startup, outfit switching (multiple `.pmx` models supported), and quit, plus head-patting, cheek tap, and body tap reactions.
 
 ### 2. Game Mode, Themes & 4-Language Interface
 * **Game Mode (Full Click-Through / `Alt + Shift + G`)**:
   * Hides the control UI and makes the character window 100% click-through.
-  * **Automatic Fullscreen Game Detection (Windows 10 & 11)**: Automatically activates Game Mode when an exclusive fullscreen or borderless/windowed-fullscreen game is in the foreground, and restores normal controls when you exit or alt-tab (ignores web browsers and normal desktop apps).
+  * **Automatic Fullscreen Game Detection (Windows 10 & 11) & Audio-Safe Idle**: Automatically activates Game Mode when an exclusive fullscreen or borderless/windowed-fullscreen game is in the foreground, and restores normal controls when you exit or alt-tab (ignores web browsers and normal desktop apps). Autonomous behavior skips VMDs with backing audio during Game Mode so game sound is never interrupted.
 * **4-Language UI & Dual Themes**:
   * Interface languages: **日本語 (default) / 中文 (Simplified & Traditional script toggle) / English / 한국어**.
   * Themes: **Flying Snowfluff** (light) / **Indigo Cosmos** (dark).
@@ -104,7 +109,7 @@ Open **`Settings` → `AI Chat`**, choose your preferred backend, and click **`S
 3. Open **`Settings` → `Voice`**, pick a language tab, specify your `Reference Audio (.wav)` and `Reference Text`, and click **`Save`** (Japanese works out-of-the-box with the bundled public JVNV voice samples).
 
 ### 6. Motions & Customization (Optional)
-* Place your `.vmd` motion files in `motions/` or pick a custom folder via **`Settings` → `Voice` → `VMD Folder`** to enable random VMD playback.
+* Place your `.vmd` motion files in `motions/` (or pick a custom folder via **`Settings` → `Look` → `VMD folder`**) and click **`Refresh`** in the **`Faces`** panel to pick or shuffle motions (companion prop `.pmx/.vmd` and audio files in the same subfolder sync automatically; see `motions/HOW_TO_USE.md`).
 * Toggle **`Music Reaction ON`** in the **`Faces`** panel to make the character sway to your PC's music playback.
 
 ---

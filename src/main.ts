@@ -9,10 +9,13 @@ import type {
   HistoryEntry,
   LanguageCode,
   LightingConfig,
+  MaterialPartId,
   MemoryState,
   MotionId,
+  PartAdjust,
   PetConfig,
-  ViewMode
+  ViewMode,
+  VmdFileEntry
 } from './types';
 
 import { languages as LANG_META, localize, t, type Key } from './i18n';
@@ -153,6 +156,11 @@ async function bootstrap() {
   const btnVmdRandom = document.getElementById('btn-vmd-random') as HTMLButtonElement;
   const btnVmdStop = document.getElementById('btn-vmd-stop') as HTMLButtonElement;
   const vmdStatus = document.getElementById('vmd-status') as HTMLSpanElement;
+  const vmdSelect = document.getElementById('vmd-select') as HTMLSelectElement;
+  const btnVmdPlay = document.getElementById('btn-vmd-play') as HTMLButtonElement;
+  const btnVmdRefresh = document.getElementById('btn-vmd-refresh') as HTMLButtonElement;
+  const vmdVolumeSlider = document.getElementById('vmd-volume') as HTMLInputElement;
+  const vmdVolumeVal = document.getElementById('vmd-volume-val') as HTMLSpanElement;
 
   // History & Memory refs
   const subtabHist = document.getElementById('subtab-hist') as HTMLButtonElement;
@@ -183,6 +191,16 @@ async function bootstrap() {
   const cfgLightWarmVal = document.getElementById('cfg-light-warm-val') as HTMLSpanElement;
   const cfgLightRim = document.getElementById('cfg-light-rim') as HTMLInputElement;
   const cfgLightRimVal = document.getElementById('cfg-light-rim-val') as HTMLSpanElement;
+  const cfgLightContrast = document.getElementById('cfg-light-contrast') as HTMLInputElement;
+  const cfgLightContrastVal = document.getElementById('cfg-light-contrast-val') as HTMLSpanElement;
+  const cfgLightSat = document.getElementById('cfg-light-sat') as HTMLInputElement;
+  const cfgLightSatVal = document.getElementById('cfg-light-sat-val') as HTMLSpanElement;
+  const cfgLightSkin = document.getElementById('cfg-light-skin') as HTMLInputElement;
+  const cfgLightSkinVal = document.getElementById('cfg-light-skin-val') as HTMLSpanElement;
+  const cfgLightSpec = document.getElementById('cfg-light-spec') as HTMLInputElement;
+  const cfgLightSpecVal = document.getElementById('cfg-light-spec-val') as HTMLSpanElement;
+  const cfgLightAngle = document.getElementById('cfg-light-angle') as HTMLInputElement;
+  const cfgLightAngleVal = document.getElementById('cfg-light-angle-val') as HTMLSpanElement;
   const cfgVoiceSelect = document.getElementById('cfg-voice-select') as HTMLSelectElement;
   const btnVoiceAdd = document.getElementById('btn-voice-add') as HTMLButtonElement;
   const btnVoiceDel = document.getElementById('btn-voice-del') as HTMLButtonElement;
@@ -417,19 +435,82 @@ async function bootstrap() {
     }
   });
 
+  let vmdList: VmdFileEntry[] = [];
+  const renderVmdSelect = () => {
+    const prev = vmdSelect.value;
+    vmdSelect.innerHTML = '';
+    if (vmdList.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = t('VMD未設定');
+      vmdSelect.appendChild(opt);
+      vmdSelect.disabled = true;
+      btnVmdPlay.disabled = true;
+      return;
+    }
+    vmdSelect.disabled = false;
+    btnVmdPlay.disabled = false;
+    for (const item of vmdList) {
+      const opt = document.createElement('option');
+      opt.value = item.path;
+      const tags = `${item.propPmxPath && item.propVmdPath ? ' ✦' : ''}${item.audioPath ? ' ♪' : ''}`;
+      opt.textContent = `${item.name}${tags}`;
+      vmdSelect.appendChild(opt);
+    }
+    if (prev && vmdList.some((x) => x.path === prev)) {
+      vmdSelect.value = prev;
+    }
+  };
+
   const refreshVmdLibrary = async (dirPath?: string) => {
     const list = await window.petAPI.listVmdFiles(dirPath || config.vmdDir);
-    vmdCount = list.length;
-    api.stage({type:'setVmdLibrary',args:[list]});
+    vmdList = list.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    vmdCount = vmdList.length;
+    api.stage({type:'setVmdLibrary',args:[vmdList]});
     vmdStatus.textContent = `VMD ${vmdCount}`;
+    renderVmdSelect();
   };
+
+  btnVmdPlay.addEventListener('click', () => {
+    const picked = vmdList.find((x) => x.path === vmdSelect.value);
+    if (!picked) {
+      toast(t('VMD未設定'));
+      return;
+    }
+    api.stage({type:'playVmd',args:[picked.path, picked.name, 0]});
+  });
+
+  btnVmdRefresh.addEventListener('click', async () => {
+    await refreshVmdLibrary(config.vmdDir);
+    toast(`VMD ${vmdCount}`);
+  });
 
   btnVmdRandom.addEventListener('click', async () => {
     if (vmdCount === 0) {
       toast(t('VMD未設定'));
       return;
     }
-    api.stage({type:'playRandomVmd',args:[18]});
+    api.stage({type:'playRandomVmd',args:[0]});
+  });
+
+  const syncVmdVolumeUi = (vol: number) => {
+    const pct = Math.round(Math.max(0, Math.min(1, vol)) * 100);
+    vmdVolumeSlider.value = String(pct);
+    vmdVolumeVal.textContent = `${pct}%`;
+  };
+  const initVmdVol = typeof config.vmdVolume === 'number' ? config.vmdVolume : 0.85;
+  syncVmdVolumeUi(initVmdVol);
+  api.stage({ type: 'setVmdVolume', args: [initVmdVol] });
+
+  vmdVolumeSlider.addEventListener('input', () => {
+    const vol = Math.max(0, Math.min(1, Number(vmdVolumeSlider.value) / 100));
+    vmdVolumeVal.textContent = `${Math.round(vol * 100)}%`;
+    api.stage({ type: 'setVmdVolume', args: [vol] });
+  });
+
+  vmdVolumeSlider.addEventListener('change', () => {
+    const vol = Math.max(0, Math.min(1, Number(vmdVolumeSlider.value) / 100));
+    save({ vmdVolume: vol });
   });
 
   btnVmdStop.addEventListener('click', () => {
@@ -607,35 +688,162 @@ async function bootstrap() {
     renderOutfitSelects();
   });
 
-  // Live lighting sliders
+  const lightGlobalBox = document.getElementById('light-global-box') as HTMLDivElement;
+  const lightPartBox = document.getElementById('light-part-box') as HTMLDivElement;
+  const cfgPartBright = document.getElementById('cfg-part-bright') as HTMLInputElement;
+  const cfgPartBrightVal = document.getElementById('cfg-part-bright-val') as HTMLSpanElement;
+  const cfgPartSat = document.getElementById('cfg-part-sat') as HTMLInputElement;
+  const cfgPartSatVal = document.getElementById('cfg-part-sat-val') as HTMLSpanElement;
+  const cfgPartRim = document.getElementById('cfg-part-rim') as HTMLInputElement;
+  const cfgPartRimVal = document.getElementById('cfg-part-rim-val') as HTMLSpanElement;
+  const cfgPartSpec = document.getElementById('cfg-part-spec') as HTMLInputElement;
+  const cfgPartSpecVal = document.getElementById('cfg-part-spec-val') as HTMLSpanElement;
+  const cfgPartGlow = document.getElementById('cfg-part-glow') as HTMLInputElement;
+  const cfgPartGlowVal = document.getElementById('cfg-part-glow-val') as HTMLSpanElement;
+  const btnPartReset = document.getElementById('btn-part-reset') as HTMLButtonElement;
+
+  const DEFAULT_PART_ADJUST: PartAdjust = { brightness: 1.0, saturation: 1.0, rim: 1.0, specular: 1.0, glow: 1.0 };
+  let activeMaterialPart: 'all' | MaterialPartId = 'all';
+  const draftPartAdjusts: Partial<Record<MaterialPartId, PartAdjust>> = {};
+  if (config.lighting?.parts) {
+    for (const [k, v] of Object.entries(config.lighting.parts)) {
+      if (v) draftPartAdjusts[k as MaterialPartId] = { ...DEFAULT_PART_ADJUST, ...v };
+    }
+  }
+
+  // Live lighting & material sliders + one-click look presets + per-part fine-tuning
+  const LOOK_PRESETS: Record<string, LightingConfig> = {
+    standard: { brightness: 1.0, warmth: 0.0, rim: 1.0, contrast: 1.04, saturation: 1.08, skinSoft: 0.55, specular: 1.0, lightAngle: 25 },
+    game:     { brightness: 1.08, warmth: 0.1, rim: 1.4, contrast: 1.12, saturation: 1.16, skinSoft: 0.65, specular: 1.35, lightAngle: 35 },
+    soft:     { brightness: 1.1, warmth: 0.25, rim: 0.85, contrast: 0.94, saturation: 1.02, skinSoft: 0.85, specular: 0.7, lightAngle: 15 },
+    night:    { brightness: 0.92, warmth: -0.45, rim: 1.5, contrast: 1.1, saturation: 1.1, skinSoft: 0.5, specular: 1.25, lightAngle: -30 }
+  };
+
+  const readLightingFromUI = (): LightingConfig => ({
+    brightness: Number(cfgLightBright.value),
+    warmth: Number(cfgLightWarm.value),
+    rim: Number(cfgLightRim.value),
+    contrast: Number(cfgLightContrast.value),
+    saturation: Number(cfgLightSat.value),
+    skinSoft: Number(cfgLightSkin.value),
+    specular: Number(cfgLightSpec.value),
+    lightAngle: Number(cfgLightAngle.value),
+    parts: { ...draftPartAdjusts }
+  });
+
+  const syncPartInputs = (partId: MaterialPartId) => {
+    const p = draftPartAdjusts[partId] || DEFAULT_PART_ADJUST;
+    cfgPartBright.value = String(p.brightness);
+    cfgPartSat.value = String(p.saturation);
+    cfgPartRim.value = String(p.rim);
+    cfgPartSpec.value = String(p.specular);
+    cfgPartGlow.value = String(p.glow);
+    cfgPartBrightVal.textContent = p.brightness.toFixed(2);
+    cfgPartSatVal.textContent = p.saturation.toFixed(2);
+    cfgPartRimVal.textContent = p.rim.toFixed(2);
+    cfgPartSpecVal.textContent = p.specular.toFixed(2);
+    cfgPartGlowVal.textContent = p.glow.toFixed(2);
+  };
+
+  const syncLightingInputs = (l?: Partial<LightingConfig>) => {
+    cfgLightBright.value = String(l?.brightness ?? 1.0);
+    cfgLightWarm.value = String(l?.warmth ?? 0.0);
+    cfgLightRim.value = String(l?.rim ?? 1.0);
+    cfgLightContrast.value = String(l?.contrast ?? 1.04);
+    cfgLightSat.value = String(l?.saturation ?? 1.08);
+    cfgLightSkin.value = String(l?.skinSoft ?? 0.55);
+    cfgLightSpec.value = String(l?.specular ?? 1.0);
+    cfgLightAngle.value = String(l?.lightAngle ?? 25);
+  };
+
   const applyLightingFromUI = () => {
-    const lighting: LightingConfig = {
-      brightness: Number(cfgLightBright.value),
-      warmth: Number(cfgLightWarm.value),
-      rim: Number(cfgLightRim.value)
-    };
+    const lighting = readLightingFromUI();
     cfgLightBrightVal.textContent = lighting.brightness.toFixed(2);
-    cfgLightWarmVal.textContent = lighting.warmth.toFixed(1);
-    cfgLightRimVal.textContent = lighting.rim.toFixed(1);
+    cfgLightWarmVal.textContent = lighting.warmth.toFixed(2);
+    cfgLightRimVal.textContent = lighting.rim.toFixed(2);
+    cfgLightContrastVal.textContent = (lighting.contrast ?? 1.04).toFixed(2);
+    cfgLightSatVal.textContent = (lighting.saturation ?? 1.08).toFixed(2);
+    cfgLightSkinVal.textContent = (lighting.skinSoft ?? 0.55).toFixed(2);
+    cfgLightSpecVal.textContent = (lighting.specular ?? 1.0).toFixed(2);
+    cfgLightAngleVal.textContent = `${Math.round(lighting.lightAngle ?? 25)}°`;
     api.stage({type:'setLighting',args:[lighting]});
   };
 
-  cfgLightBright.value = String(config.lighting?.brightness ?? 1.0);
-  cfgLightWarm.value = String(config.lighting?.warmth ?? 0.0);
-  cfgLightRim.value = String(config.lighting?.rim ?? 1.0);
+  syncLightingInputs(config.lighting);
   applyLightingFromUI();
 
   let lightingTimer = 0;
-  for (const slider of [cfgLightBright,cfgLightWarm,cfgLightRim]) {
+  const scheduleLightingSave = () => {
+    clearTimeout(lightingTimer);
+    lightingTimer = window.setTimeout(async () => {
+      const lighting = readLightingFromUI();
+      if (!await save({lighting})) api.stage({type:'setLighting',args:[config.lighting]});
+    }, 350);
+  };
+
+  const allLightSliders = [
+    cfgLightBright, cfgLightWarm, cfgLightRim,
+    cfgLightContrast, cfgLightSat, cfgLightSkin, cfgLightSpec, cfgLightAngle
+  ];
+  for (const slider of allLightSliders) {
     slider.oninput = () => {
       applyLightingFromUI();
-      clearTimeout(lightingTimer);
-      lightingTimer = window.setTimeout(async () => {
-        const lighting = {brightness:+cfgLightBright.value, warmth:+cfgLightWarm.value, rim:+cfgLightRim.value};
-        if (!await save({lighting})) api.stage({type:'setLighting',args:[config.lighting]});
-      },350);
+      scheduleLightingSave();
     };
   }
+
+  for (const slider of [cfgPartBright, cfgPartSat, cfgPartRim, cfgPartSpec, cfgPartGlow]) {
+    slider.oninput = () => {
+      if (activeMaterialPart === 'all') return;
+      const next: PartAdjust = {
+        brightness: Number(cfgPartBright.value),
+        saturation: Number(cfgPartSat.value),
+        rim: Number(cfgPartRim.value),
+        specular: Number(cfgPartSpec.value),
+        glow: Number(cfgPartGlow.value)
+      };
+      draftPartAdjusts[activeMaterialPart] = next;
+      syncPartInputs(activeMaterialPart);
+      applyLightingFromUI();
+      scheduleLightingSave();
+    };
+  }
+
+  btnPartReset.onclick = () => {
+    if (activeMaterialPart === 'all') return;
+    draftPartAdjusts[activeMaterialPart] = { ...DEFAULT_PART_ADJUST };
+    syncPartInputs(activeMaterialPart);
+    applyLightingFromUI();
+    scheduleLightingSave();
+  };
+
+  document.querySelectorAll<HTMLButtonElement>('#light-part-tabs .part-tab').forEach((btn) => {
+    btn.onclick = () => {
+      const nextPart = (btn.dataset.part || 'all') as 'all' | MaterialPartId;
+      activeMaterialPart = nextPart;
+      document.querySelectorAll<HTMLButtonElement>('#light-part-tabs .part-tab').forEach((b) => {
+        b.classList.toggle('active', b.dataset.part === nextPart);
+      });
+      const isGlobal = nextPart === 'all';
+      lightGlobalBox.style.display = isGlobal ? '' : 'none';
+      lightPartBox.style.display = isGlobal ? 'none' : '';
+      if (!isGlobal) syncPartInputs(nextPart);
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.look-preset').forEach((btn) => {
+    btn.onclick = async () => {
+      const preset = LOOK_PRESETS[btn.dataset.preset || 'standard'];
+      if (!preset) return;
+      syncLightingInputs(preset);
+      applyLightingFromUI();
+      const fullLighting = readLightingFromUI();
+      if (!await save({lighting: fullLighting})) {
+        syncLightingInputs(config.lighting);
+        applyLightingFromUI();
+      }
+    };
+  });
 
   // Multi-LLM Profile Manager
   const getEditingLlm = () => draftLlmProfiles.find((p) => p.id === editingLlmId) || draftLlmProfiles[0];
@@ -1602,6 +1810,7 @@ async function bootstrap() {
   await refreshAudioStats();
   await refreshServiceHealth();
   await startup;
+  api.stage({ type: 'setVmdVolume', args: [initVmdVol] });
   await refreshVmdLibrary(config.vmdDir);
 }
 

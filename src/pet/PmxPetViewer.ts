@@ -1,5 +1,10 @@
 import { HairRibbonSolver } from './HairRibbonSolver';
 import { SleeveClothSolver } from './SleeveClothSolver';
+import {
+  createSharedMaterialUniforms,
+  enhancePmxMaterials,
+  updateSharedMaterialUniforms
+} from './MaterialEnhancer';
 import {ModelResources} from './ModelResources';
 import {OutfitLoader,loadOutfit} from './OutfitLoader';
 import {RenderScheduler} from './RenderScheduler';
@@ -272,32 +277,35 @@ class PmxRig {
       bone.rotation.copy(rest);
     };
 
-    // Graceful anime torso S-curve matching right-leg weight support
-    adjust('下半身', 0.0, -0.09, 0.025);
-    adjust('上半身', 0.015, 0.1, -0.03);
-    adjust('上半身2', -0.015, 0.04, -0.015);
-    adjust('首', 0.01, -0.04, 0.02);
-    adjust('頭', 0.015, -0.06, 0.045);
+    // Graceful Aemeath standing posture: subtle hip contrapposto, poised torso S-curve,
+    // delicate sloped shoulders, and classic anime graceful finger cascade (middle/ring softer curl, index/pinky lifted)
+    adjust('下半身', 0.045, 0.14, -0.04);
+    adjust('上半身', -0.022, 0.095, -0.06);
+    adjust('上半身1', 0.065, -0.08, 0.055);
+    adjust('上半身2', 0.022, -0.02, 0.016);
+    adjust('首', -0.08, -0.012, -0.014);
+    adjust('頭', 0.075, 0.008, 0.038);
 
-    // Subtle relaxed shoulder drop (arms/elbows/wrists are solved cleanly by 2-bone analytical IK)
-    adjust('左肩', 0.01, 0.0, -0.05);
-    adjust('右肩', 0.01, 0.0, 0.05);
+    // Delicate, naturally sloped shoulders
+    adjust('左肩', -0.002, 0.11, -0.085);
+    adjust('右肩', -0.006, 0.01, 0.055);
 
-    // Delicate, relaxed finger curl (not stiff wide-open hands)
+    // Graceful anime standing hand silhouette (index & pinky gently poised, middle & ring softly deeper curl)
     const curlSide = (side: '左' | '右') => {
       const s = side === '左' ? -1 : 1;
-      adjust(`${side}親指１`, 0, 0, s * 0.14);
-      adjust(`${side}親指２`, 0, 0, s * 0.16);
-      const fingers: Array<[string, number]> = [
-        ['人指', 0.2],
-        ['中指', 0.28],
-        ['薬指', 0.36],
-        ['小指', 0.44]
+      adjust(`${side}親指０`, 0.04, -s * 0.1, s * 0.2);
+      adjust(`${side}親指１`, 0.05, s * 0.01, -s * 0.06);
+      adjust(`${side}親指２`, -0.14, s * 0.22, s * 0.06);
+      const fingers: Array<[string, number, number, number]> = [
+        ['人指', 0.10, 0.56, 0.12],
+        ['中指', 0.16, 1.12, 0.16],
+        ['薬指', 0.24, 1.24, 0.18],
+        ['小指', -0.12, 0.72, 0.34]
       ];
-      for (const [f, amt] of fingers) {
-        adjust(`${side}${f}１`, 0, 0, s * amt);
-        adjust(`${side}${f}２`, 0, 0, s * amt * 1.1);
-        adjust(`${side}${f}３`, 0, 0, s * amt * 0.8);
+      for (const [f, c1, c2, c3] of fingers) {
+        adjust(`${side}${f}１`, -0.03, s * 0.06, s * c1);
+        adjust(`${side}${f}２`, 0.03, s * 0.12, s * c2);
+        adjust(`${side}${f}３`, 0.01, s * 0.04, s * c3);
       }
     };
     curlSide('左');
@@ -442,6 +450,7 @@ export class PmxPetViewer extends PmxRig {
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
+  private materialUniforms = createSharedMaterialUniforms();
   private clock = new THREE.Clock();
   private loader: MMDLoader;
   private animationLoader?: MMDLoader;
@@ -458,9 +467,20 @@ export class PmxPetViewer extends PmxRig {
   private musicEnergy = 0;
   private musicSide = 0;
 
-  // VMD AnimationMixer playback
-
+  // VMD AnimationMixer playback (+ optional companion prop PMX/VMD & audio)
   private vmdClipCache = new Map<string, THREE.AnimationClip>();
+  private vmdPropMesh: THREE.SkinnedMesh | null = null;
+  private vmdPropOffset = new THREE.Vector3();
+  private vmdPropCache = new Map<string, { mesh: THREE.SkinnedMesh; restPos: Map<string, THREE.Vector3>; restQuat: Map<string, THREE.Quaternion> }>();
+  private vmdPropClipCache = new Map<string, THREE.AnimationClip>();
+  private vmdAudio: HTMLAudioElement | null = null;
+  private vmdVolume = 0.85;
+  private gameMode = false;
+  private vmdExitQuats: Map<string, THREE.Quaternion> | null = null;
+  private vmdExitPos: Map<string, THREE.Vector3> | null = null;
+  private vmdExitMorphs: Float32Array | null = null;
+  private vmdExitElapsed = 0;
+  private vmdExitDuration = 0.75;
   private currentVmdAction: THREE.AnimationAction | null = null;
   private vmdActive = false;
   private vmdTimeLeft = 0;
@@ -503,6 +523,8 @@ export class PmxPetViewer extends PmxRig {
   // Autonomous behavior state machine
   private autoBehavior = true;
   private idleStance: IdleStance = 'relaxedL';
+  private stanceWeights: Record<IdleStance, number> = { relaxedL: 1, relaxedR: 0, attentive: 0, gentleSway: 0 };
+  private smoothRightWorldBlend = 0;
   private nextStanceIn = 14;
   private activeMotion: MotionId = 'none';
   private motionElapsed = 0;
@@ -579,6 +601,8 @@ export class PmxPetViewer extends PmxRig {
     this.updateRatio(performance.now());
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.02;
 
     this.scene = new THREE.Scene();
     this.scene.add(this.modelGroup);
@@ -636,6 +660,7 @@ export class PmxPetViewer extends PmxRig {
       async mesh=>{
         const rig = new PmxRig();
         rig.initialize(mesh);
+        enhancePmxMaterials(mesh, this.materialUniforms, this.renderer.capabilities.getMaxAnisotropy());
         // Compile against the existing lights without adding the candidate to the visible scene.
         if (this.rendering && this.renderer.compileAsync) {
           await this.renderer.compileAsync(mesh,this.camera,this.scene);
@@ -681,6 +706,17 @@ export class PmxPetViewer extends PmxRig {
     this.vmdFiles = files.slice();
   }
 
+  public setVmdVolume(volume: number): void {
+    this.vmdVolume = THREE.MathUtils.clamp(volume, 0, 1);
+    if (this.vmdAudio) {
+      this.vmdAudio.volume = this.vmdVolume;
+    }
+  }
+
+  public setGameMode(enabled: boolean): void {
+    this.gameMode = enabled;
+  }
+
   public async playRandomVmd(maxDurationSec = 14): Promise<string | null> {
     if (!this.mesh || this.vmdFiles.length === 0 || this.vmdLoading) return null;
     const pick = this.vmdFiles[Math.floor(Math.random() * this.vmdFiles.length)];
@@ -709,6 +745,67 @@ export class PmxPetViewer extends PmxRig {
         this.vmdClipCache.set(winPath, clip);
       }
 
+      const entry = this.vmdFiles.find((f) => f.path === winPath);
+      let propEntry: { mesh: THREE.SkinnedMesh; restPos: Map<string, THREE.Vector3>; restQuat: Map<string, THREE.Quaternion> } | null = null;
+      let propClip: THREE.AnimationClip | null = null;
+
+      if (entry?.propPmxPath && entry?.propVmdPath) {
+        try {
+          propEntry = this.vmdPropCache.get(entry.propPmxPath) || null;
+          if (!propEntry) {
+            const propUrl = windowsPathToPetUrl(entry.propPmxPath);
+            const loadedProp = await new Promise<THREE.SkinnedMesh>((resolve, reject) => {
+              (this.animationLoader ??= new MMDLoader()).load(
+                propUrl,
+                (m) => resolve(m),
+                undefined,
+                (err) => reject(err)
+              );
+            });
+            if (this.mesh !== owner) return false;
+            const mats = Array.isArray(loadedProp.material) ? loadedProp.material : [loadedProp.material];
+            for (const mat of mats) {
+              if (!mat) continue;
+              mat.side = THREE.DoubleSide;
+              const m = mat as THREE.MeshToonMaterial & { map?: THREE.Texture | null };
+              if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+              mat.needsUpdate = true;
+            }
+            const restPos = new Map<string, THREE.Vector3>();
+            const restQuat = new Map<string, THREE.Quaternion>();
+            if (loadedProp.skeleton) {
+              for (const b of loadedProp.skeleton.bones) {
+                restPos.set(b.name, b.position.clone());
+                restQuat.set(b.name, b.quaternion.clone());
+              }
+            }
+            propEntry = { mesh: loadedProp, restPos, restQuat };
+            this.vmdPropCache.set(entry.propPmxPath, propEntry);
+          }
+
+          const propKey = `${entry.propPmxPath}::${entry.propVmdPath}`;
+          propClip = this.vmdPropClipCache.get(propKey) || null;
+          if (!propClip) {
+            const propVmdUrl = windowsPathToPetUrl(entry.propVmdPath);
+            propClip = await new Promise<THREE.AnimationClip>((resolve, reject) => {
+              (this.animationLoader ??= new MMDLoader()).loadAnimation(
+                propVmdUrl,
+                propEntry!.mesh,
+                (loaded) => resolve(loaded as THREE.AnimationClip),
+                undefined,
+                (err) => reject(err)
+              );
+            });
+            if (this.mesh !== owner) return false;
+            this.vmdPropClipCache.set(propKey, propClip);
+          }
+        } catch (propErr) {
+          console.warn('Failed to load companion prop:', propErr);
+          propEntry = null;
+          propClip = null;
+        }
+      }
+
       this.stopVmd(true);
       this.activeMotion = 'none';
 
@@ -721,14 +818,52 @@ export class PmxPetViewer extends PmxRig {
       }
 
       const helper = new MMDAnimationHelper({ afterglow: 0.0 });
+      const hasLegIkTrack = clip.tracks.some((tr) => tr.name.includes('足ＩＫ') || tr.name.includes('つま先ＩＫ'));
+      const hasLegFkTrack = clip.tracks.some(
+        (tr) => tr.name.includes('.bones[左足]') || tr.name.includes('.bones[右足]')
+      );
+      const useIk = hasLegIkTrack || !hasLegFkTrack;
       helper.add(this.mesh, {
         animation: clip,
         physics: false
       });
+      helper.enable('ik', useIk);
+
+      if (propEntry && propClip) {
+        const pMesh = propEntry.mesh;
+        if (pMesh.skeleton) {
+          for (const b of pMesh.skeleton.bones) {
+            const rq = propEntry.restQuat.get(b.name);
+            if (rq) b.quaternion.copy(rq);
+            const rp = propEntry.restPos.get(b.name);
+            if (rp) b.position.copy(rp);
+          }
+        }
+        pMesh.position.copy(this.mesh.position);
+        this.vmdPropOffset.set(0, 0, 0);
+        this.modelGroup.add(pMesh);
+        helper.add(pMesh, {
+          animation: propClip,
+          physics: false
+        });
+        this.vmdPropMesh = pMesh;
+      }
+
+      if (entry?.audioPath) {
+        try {
+          const audio = new Audio(windowsPathToPetUrl(entry.audioPath));
+          audio.volume = this.vmdVolume;
+          this.vmdAudio = audio;
+          audio.play().catch((err) => console.warn('VMD companion audio play failed:', err));
+        } catch {
+          // ignore
+        }
+      }
+
       this.vmdHelper = helper;
       this.vmdActive = true;
       const clipDur = Math.max(clip.duration || 4, 2.5);
-      this.vmdTimeLeft = Math.min(clipDur, maxDurationSec);
+      this.vmdTimeLeft = maxDurationSec > 0 ? Math.min(clipDur, maxDurationSec) : clipDur;
       this.onVmdStateChange?.(displayName || winPath.split(/[\\/]/).pop() || 'VMD');
       return true;
     } catch (err) {
@@ -740,6 +875,74 @@ export class PmxPetViewer extends PmxRig {
   }
 
   public stopVmd(silent = false): void {
+    const wasActive = this.vmdActive;
+
+    // Capture full live bone & morph snapshot BEFORE tearing down VMD so we can SLERP smoothly back to idle
+    if (wasActive && !silent && this.mesh) {
+      const qMap = new Map<string, THREE.Quaternion>();
+      const pMap = new Map<string, THREE.Vector3>();
+      for (const [name, bone] of this.boneMap.entries()) {
+        qMap.set(name, bone.quaternion.clone());
+        pMap.set(name, bone.position.clone());
+      }
+      this.vmdExitQuats = qMap;
+      this.vmdExitPos = pMap;
+      this.vmdExitMorphs = this.mesh.morphTargetInfluences
+        ? new Float32Array(this.mesh.morphTargetInfluences)
+        : null;
+      this.vmdExitElapsed = 0;
+      this.vmdExitDuration = 0.78;
+    } else {
+      this.vmdExitQuats = null;
+      this.vmdExitPos = null;
+      this.vmdExitMorphs = null;
+      this.vmdExitElapsed = 0;
+    }
+
+    if (this.vmdAudio) {
+      const fadingAudio = this.vmdAudio;
+      this.vmdAudio = null;
+      if (wasActive && !silent && !fadingAudio.paused) {
+        const startVol = fadingAudio.volume;
+        let step = 0;
+        const fadeTimer = window.setInterval(() => {
+          step++;
+          const ratio = Math.max(0, 1 - step / 8);
+          try {
+            fadingAudio.volume = startVol * ratio;
+          } catch {
+            // ignore
+          }
+          if (step >= 8) {
+            window.clearInterval(fadeTimer);
+            try {
+              fadingAudio.pause();
+              fadingAudio.src = '';
+            } catch {
+              // ignore
+            }
+          }
+        }, 35);
+      } else {
+        try {
+          fadingAudio.pause();
+          fadingAudio.src = '';
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (this.vmdPropMesh) {
+      if (this.vmdHelper) {
+        try {
+          this.vmdHelper.remove(this.vmdPropMesh);
+        } catch {
+          // ignore
+        }
+      }
+      this.vmdPropMesh.parent?.remove(this.vmdPropMesh);
+      this.vmdPropMesh = null;
+    }
     if (this.vmdHelper && this.mesh) {
       try {
         this.vmdHelper.remove(this.mesh);
@@ -755,7 +958,6 @@ export class PmxPetViewer extends PmxRig {
     if (this.mixer) {
       this.mixer.stopAllAction();
     }
-    const wasActive = this.vmdActive;
     this.vmdActive = false;
     this.vmdTimeLeft = 0;
 
@@ -768,6 +970,7 @@ export class PmxPetViewer extends PmxRig {
     this.smoothOffsets.clear();
 
     if (wasActive && !silent) {
+      this.scheduler.wake(performance.now());
       this.onVmdStateChange?.(null);
     }
   }
@@ -942,19 +1145,34 @@ export class PmxPetViewer extends PmxRig {
     const b = THREE.MathUtils.clamp(cfg.brightness ?? 1.0, 0.5, 1.8);
     const w = THREE.MathUtils.clamp(cfg.warmth ?? 0, -1, 1);
     const r = THREE.MathUtils.clamp(cfg.rim ?? 1.0, 0, 2.2);
+    const angleDeg = THREE.MathUtils.clamp(cfg.lightAngle ?? 25, -90, 90);
+    const rad = THREE.MathUtils.degToRad(angleDeg);
+
+    // Rotate key light smoothly around the character and keep rim light opposite in back
+    const keyDist = 18;
+    this.keyLight.position.set(Math.sin(rad) * keyDist, 18, Math.cos(rad) * keyDist);
+    this.rimLight.position.set(-Math.sin(rad) * 14, 15, -Math.cos(rad) * 12);
 
     this.hemiLight.intensity = LIGHT.fill * b;
     this.keyLight.intensity = LIGHT.key * b;
     this.rimLight.intensity = LIGHT.rim * b * r;
+    this.renderer.toneMappingExposure = 0.92 + b * 0.14;
 
-    // Warmth shifts key light between cool sky tint (-1) and warm sunset tint (+1)
+    // Warmth shifts key & hemisphere lights between cool starlight (-1) and warm sunset (+1)
     const keyColor = new THREE.Color(0xfffaf4);
+    const skyColor = new THREE.Color(0xffffff);
     if (w > 0) {
       keyColor.lerp(new THREE.Color(0xffd2a6), w * 0.65);
+      skyColor.lerp(new THREE.Color(0xfff0e2), w * 0.45);
     } else if (w < 0) {
       keyColor.lerp(new THREE.Color(0xc2dcff), -w * 0.65);
+      skyColor.lerp(new THREE.Color(0xdcebff), -w * 0.45);
     }
     this.keyLight.color.copy(keyColor);
+    this.hemiLight.color.copy(skyColor);
+
+    updateSharedMaterialUniforms(this.materialUniforms, cfg, this.keyLight.position);
+    this.scheduler.engage(performance.now());
   }
 
   public setMusicReaction(beat: number, energy: number, beatSide: number): void {
@@ -1051,9 +1269,14 @@ export class PmxPetViewer extends PmxRig {
   }
 
   private pickAutonomousAction(): void {
-    // ~30% chance to interleave a VMD clip if library is available
-    if (this.vmdFiles.length > 0 && Math.random() < 0.3) {
-      this.playRandomVmd(12);
+    // ~30% chance to interleave a VMD clip if library is available (play full clip without cutting off).
+    // In Game Mode, never auto-play VMDs that have companion audio so game sound is never interrupted.
+    const autoPool = this.gameMode
+      ? this.vmdFiles.filter((f) => !f.audioPath)
+      : this.vmdFiles;
+    if (autoPool.length > 0 && Math.random() < 0.3) {
+      const pick = autoPool[Math.floor(Math.random() * autoPool.length)];
+      this.playVmd(pick.path, pick.name, 0);
       return;
     }
 
@@ -1071,7 +1294,7 @@ export class PmxPetViewer extends PmxRig {
     if (!this.rendering) return;
     this.rafId = requestAnimationFrame(this.animate);
     const now = timestamp ?? performance.now();
-    const active = this.activeMotion !== 'none' || this.vmdActive || this.lipSync.level > .01 ||
+    const active = this.activeMotion !== 'none' || this.vmdActive || this.vmdExitQuats !== null || this.lipSync.level > .01 ||
       this.musicEnergy > .01 || this.outfits.switching;
     if (timestamp !== undefined && !this.scheduler.due(now,active)) return;
     this.updateRatio(now);
@@ -1085,12 +1308,67 @@ export class PmxPetViewer extends PmxRig {
       this.vmdHelper.update(dt);
       this.vmdTimeLeft -= dt;
 
-      for (const rootName of ['センター', '全ての親']) {
-        const b = this.boneMap.get(rootName);
-        const rp = this.restPos.get(rootName);
-        if (b && rp) {
-          b.position.x = rp.x + THREE.MathUtils.clamp(b.position.x - rp.x, -1.5, 1.5);
-          b.position.z = rp.z + THREE.MathUtils.clamp(b.position.z - rp.z, -1.5, 1.5);
+      if (this.vmdPropMesh) {
+        this.vmdPropMesh.position.copy(this.mesh.position);
+        // Smooth proximity hand-magnet: when a prop's root is within grasping range of either palm,
+        // compensate for model-to-model proportion differences so the prop sits cleanly inside her grip
+        const propRoot = this.vmdPropMesh.skeleton?.bones[0];
+        if (propRoot) {
+          this.mesh.updateMatrixWorld(true);
+          this.vmdPropMesh.updateMatrixWorld(true);
+          const propPos = propRoot.getWorldPosition(this.vectors[0]);
+          const getGripCenter = (side: '左' | '右', out: THREE.Vector3): boolean => {
+            const w = this.boneMap.get(`${side}手首`);
+            if (!w) return false;
+            const m1 = this.boneMap.get(`${side}中指１`);
+            const m2 = this.boneMap.get(`${side}中指２`);
+            const t2 = this.boneMap.get(`${side}親指２`);
+            if (m1 && m2 && t2) {
+              const p1 = this.vectors[3];
+              const p2 = this.vectors[5];
+              const pt = this.vectors[6];
+              m1.getWorldPosition(p1);
+              m2.getWorldPosition(p2);
+              t2.getWorldPosition(pt);
+              out.set(
+                p1.x * 0.40 + p2.x * 0.35 + pt.x * 0.25,
+                p1.y * 0.40 + p2.y * 0.35 + pt.y * 0.25,
+                p1.z * 0.40 + p2.z * 0.35 + pt.z * 0.25
+              );
+              return true;
+            }
+            w.getWorldPosition(out);
+            if (m1) {
+              const p1 = this.vectors[3];
+              m1.getWorldPosition(p1);
+              out.lerp(p1, 0.85);
+            }
+            return true;
+          };
+          const lPalm = this.vectors[1];
+          const rPalm = this.vectors[2];
+          const hasL = getGripCenter('左', lPalm);
+          const hasR = getGripCenter('右', rPalm);
+          const dL = hasL ? propPos.distanceTo(lPalm) : Infinity;
+          const dR = hasR ? propPos.distanceTo(rPalm) : Infinity;
+          const bestDist = Math.min(dL, dR);
+          const bestPalm = dR <= dL ? rPalm : lPalm;
+          const desiredOffset = this.vectors[4].set(0, 0, 0);
+          if (bestDist < 2.6) {
+            const snapW = 1 - THREE.MathUtils.smoothstep(bestDist, 1.5, 2.6);
+            desiredOffset.subVectors(bestPalm, propPos).multiplyScalar(snapW);
+          }
+          this.vmdPropOffset.lerp(desiredOffset, 1 - Math.exp(-dt * 18));
+          this.vmdPropMesh.position.add(this.vmdPropOffset);
+        }
+      } else {
+        for (const rootName of ['センター', '全ての親']) {
+          const b = this.boneMap.get(rootName);
+          const rp = this.restPos.get(rootName);
+          if (b && rp) {
+            b.position.x = rp.x + THREE.MathUtils.clamp(b.position.x - rp.x, -1.5, 1.5);
+            b.position.z = rp.z + THREE.MathUtils.clamp(b.position.z - rp.z, -1.5, 1.5);
+          }
         }
       }
 
@@ -1099,7 +1377,9 @@ export class PmxPetViewer extends PmxRig {
         this.nextAutoActionIn = 10 + Math.random() * 8;
       }
 
-      this.updateLipSyncOnly(dt);
+      if (this.lipSync.level > 0.01) {
+        this.updateLipSyncOnly(dt);
+      }
       this.frameModel(dt);
       this.draw();
       return;
@@ -1182,6 +1462,21 @@ export class PmxPetViewer extends PmxRig {
         }
       }
 
+      // When blending out of a VMD, reset all bones & morphs to clean standing base each frame
+      // BEFORE idle targets run, so unmanaged VMD bones (e.g. 腕捩/手捩/腰/上半身1/つま先) & morphs
+      // cleanly converge to 100% standing rest instead of accumulating toward the VMD snapshot!
+      if (this.vmdExitQuats) {
+        for (const [name, bone] of this.boneMap.entries()) {
+          const rest = this.restEuler.get(name);
+          if (rest) bone.rotation.copy(rest);
+          const pos = this.restPos.get(name);
+          if (pos) bone.position.copy(pos);
+        }
+        if (this.mesh.morphTargetInfluences) {
+          this.mesh.morphTargetInfluences.fill(0);
+        }
+      }
+
       const targets: Record<string, [number, number, number]> = {};
       const addTarget = (bone: string, x: number, y: number, z: number) => {
         if (!targets[bone]) targets[bone] = [0, 0, 0];
@@ -1190,98 +1485,145 @@ export class PmxPetViewer extends PmxRig {
         targets[bone][2] += z;
       };
 
-      // 3. Base organic breathing (dual-frequency), stance & gaze
-      const breathe = (lag: number) => Math.sin(t * 1.48 - lag) * .72 + Math.sin(t * .79 + .6 - lag) * .28;
+      // 3. Base organic breathing & natural living micro-sway (multi-harmonic non-repeating rhythm)
+      const breathe = (lag: number) => Math.sin(t * 1.45 - lag) * 0.68 + Math.sin(t * 0.77 + 0.6 - lag) * 0.32;
+      const micro = (lag: number) => Math.sin(t * 1.13 + lag) * 0.55 + Math.sin(t * 2.07 + 0.9 + lag) * 0.25 + Math.sin(t * 0.43 - lag) * 0.20;
       const breath = breathe(0);
-      const breathChest = breathe(.30);
-      const breathShoulder = breathe(.55);
-      const hand = breathe(.82);
-      const sway = Math.sin(t * 0.52) * 0.65 + Math.sin(t * 0.89 + 1.4) * 0.35;
-      const swaySlow = Math.sin(t * 0.29 + 0.7);
+      const breathChest = breathe(0.28);
+      const breathShoulder = breathe(0.52);
+      const hand = breathe(0.80);
+      const sway = Math.sin(t * 0.48) * 0.62 + Math.sin(t * 0.87 + 1.4) * 0.38;
+      const swaySlow = Math.sin(t * 0.27 + 0.7);
+      const microL = micro(0.0);
+      const microR = micro(1.1);
       const speak = this.lipSync.level;
 
-      // With CCDIKSolver active, shift weight gracefully onto right supporting leg!
-      let centerDy = -0.22 + breath * 0.04;
-      let centerDx = -0.34 + sway * 0.14;
+      // Scale contrapposto weight shift proportionally to model height (adult vs child)
+      const bodyScale = THREE.MathUtils.clamp(this.modelHeight / 17.5, 0.72, 1.05);
+      let centerDy = (-0.08 + breath * 0.055 + micro(0.4) * 0.018) * bodyScale;
+      let centerDx = (-0.08 + sway * 0.11 + micro(1.7) * 0.035) * bodyScale;
 
-      // Natural relaxed arm targets (hands softly beside outer thighs, elbows tucked back — no < > flaring or skirt clipping!)
+      // Default standing arms anchored to poised silhouette with subtle asynchronous living micro-float
       const leftArmTarget: ArmPoseTarget = {
-        tx: 0.26 + sway * 0.015,
-        ty: -0.92 + breath * 0.015,
-        tz: 0.07,
-        px: 0.28,
-        py: -0.35,
-        pz: -0.89,
-        twist: 0.0,
-        wx: 0,
-        wy: 0,
-        wz: 0
+        tx: 0.30 + sway * 0.015 + microL * 0.008,
+        ty: -0.87 + breath * 0.016 + microL * 0.006,
+        tz: 0.07 + microL * 0.010,
+        px: 0.08,
+        py: -0.22,
+        pz: -0.97,
+        twist: 0.14 + microL * 0.018,
+        wx: 0.02 + microL * 0.016,
+        wy: 0.09 + microL * 0.012,
+        wz: 0.18 + microL * 0.018
       };
       const rightArmTarget: ArmPoseTarget = {
-        tx: -0.24 + sway * 0.015,
-        ty: -0.91 + breath * 0.015,
-        tz: 0.1,
-        px: -0.28,
-        py: -0.35,
-        pz: -0.89,
-        twist: 0.0,
-        wx: 0,
-        wy: 0,
-        wz: 0
+        tx: -0.29 + sway * 0.015 + microR * 0.008,
+        ty: -0.87 + breath * 0.016 + microR * 0.006,
+        tz: 0.08 + microR * 0.010,
+        px: -0.08,
+        py: -0.22,
+        pz: -0.97,
+        twist: -0.14 - microR * 0.018,
+        wx: 0.03 + microR * 0.016,
+        wy: -0.09 - microR * 0.012,
+        wz: -0.16 - microR * 0.018
       };
       let rightWorldOverride: THREE.Vector3 | undefined;
       let rightWorldBlend = 0;
 
-      // Natural anime idle stances
-      if (this.idleStance === 'relaxedL') {
-        centerDx -= 0.16;
-        addTarget('上半身', 0.01, 0.05, -0.025);
-        addTarget('頭', 0.01, -0.03, 0.045);
-        rightArmTarget.tx = -0.22;
-        rightArmTarget.ty = -0.87;
-        rightArmTarget.tz = 0.14;
-      } else if (this.idleStance === 'relaxedR') {
-        centerDx += 0.18;
-        addTarget('上半身', 0.01, -0.06, 0.028);
-        addTarget('上半身2', -0.01, -0.04, 0.015);
-        addTarget('頭', 0, 0.05, -0.055);
-        leftArmTarget.tx = 0.22;
-        leftArmTarget.ty = -0.87;
-        leftArmTarget.tz = 0.14;
-      } else if (this.idleStance === 'attentive') {
-        centerDy -= 0.08;
-        addTarget('上半身2', 0.03, -0.02, 0.01);
-        addTarget('頭', -0.02, 0.02, -0.03);
-        // Hands loosely clasped/resting softly in front of waist (clear of skirt)
-        leftArmTarget.tx = 0.12;
-        leftArmTarget.ty = -0.78;
-        leftArmTarget.tz = 0.24;
-        rightArmTarget.tx = -0.12;
-        rightArmTarget.ty = -0.78;
-        rightArmTarget.tz = 0.24;
-      } else if (this.idleStance === 'gentleSway') {
-        const g = Math.sin(t * 1.05);
-        centerDx += g * 0.22;
-        addTarget('上半身', 0, g * 0.05, g * 0.032);
-        addTarget('頭', 0, -g * 0.03, -g * 0.048);
-        leftArmTarget.tx += g * 0.03;
-        rightArmTarget.tx += g * 0.03;
+      // Smoothly cross-blend gentle idle stance nuances around the default standing pose (~1.6s transition)
+      const stanceLerp = 1 - Math.exp(-dt * 1.15);
+      for (const s of ['relaxedL', 'relaxedR', 'attentive', 'gentleSway'] as IdleStance[]) {
+        const goal = s === this.idleStance ? 1 : 0;
+        this.stanceWeights[s] += (goal - this.stanceWeights[s]) * stanceLerp;
+      }
+      const wRL = this.stanceWeights.relaxedL;
+      const wRR = this.stanceWeights.relaxedR;
+      const wAt = this.stanceWeights.attentive;
+      const wSw = this.stanceWeights.gentleSway;
+
+      if (wRL > 0.001) {
+        centerDx -= 0.07 * wRL * bodyScale;
+        addTarget('上半身', 0.006 * wRL, 0.022 * wRL, -0.012 * wRL);
+        addTarget('頭', 0.006 * wRL, -0.015 * wRL, 0.022 * wRL);
+        rightArmTarget.tz += 0.015 * wRL;
+      }
+      if (wRR > 0.001) {
+        centerDx += 0.08 * wRR * bodyScale;
+        addTarget('上半身', 0.006 * wRR, -0.028 * wRR, 0.014 * wRR);
+        addTarget('上半身2', -0.006 * wRR, -0.018 * wRR, 0.008 * wRR);
+        addTarget('頭', 0, 0.025 * wRR, -0.028 * wRR);
+        leftArmTarget.tz += 0.015 * wRR;
+      }
+      if (wAt > 0.001) {
+        centerDy -= 0.035 * wAt * bodyScale;
+        addTarget('上半身2', 0.015 * wAt, -0.01 * wAt, 0.005 * wAt);
+        addTarget('頭', -0.01 * wAt, 0.01 * wAt, -0.016 * wAt);
+        leftArmTarget.tz += 0.025 * wAt;
+        rightArmTarget.tz += 0.025 * wAt;
+      }
+      if (wSw > 0.001) {
+        const g = Math.sin(t * 0.95);
+        centerDx += g * 0.11 * wSw * bodyScale;
+        addTarget('上半身', 0, g * 0.024 * wSw, g * 0.018 * wSw);
+        addTarget('頭', 0, -g * 0.018 * wSw, -g * 0.026 * wSw);
+        leftArmTarget.tx += g * 0.014 * wSw;
+        rightArmTarget.tx += g * 0.014 * wSw;
       }
 
-      addTarget('上半身', breath * 0.018, sway * 0.03, swaySlow * 0.02);
-      addTarget('上半身2', breathChest * .022, sway * .018, sway * .014);
-      addTarget('首', 0, 0, swaySlow * .025);
-      addTarget('頭', -breathChest * .012, 0, sway * .028);
+      addTarget('下半身', micro(0.2) * 0.008, sway * 0.018, swaySlow * 0.012);
+      addTarget('上半身', breath * 0.022, sway * 0.026 + micro(0.5) * 0.008, swaySlow * 0.018);
+      addTarget('上半身2', breathChest * 0.026, sway * 0.016, sway * 0.014 + micro(0.8) * 0.007);
+      addTarget('首', -breathChest * 0.008, micro(1.2) * 0.009, swaySlow * 0.020);
+      addTarget('頭', -breathChest * 0.014 + micro(1.5) * 0.010, micro(0.3) * 0.012, sway * 0.024 + micro(2.1) * 0.010);
       addTarget('両目', this.glanceY, this.glanceX, 0);
-      addTarget('左肩', 0, 0, breathShoulder * .018);
-      addTarget('右肩', 0, 0, -breathShoulder * .018);
-      leftArmTarget.wx = rightArmTarget.wx = hand * .024;
-      leftArmTarget.wz = hand * .018;
-      rightArmTarget.wz = -hand * .018;
-      for (const finger of ['人指', '中指', '薬指', '小指']) {
-        addTarget('左' + finger + '２', 0, 0, -hand * .016);
-        addTarget('右' + finger + '２', 0, 0, hand * .016);
+      addTarget('左肩', 0, microL * 0.008, breathShoulder * 0.022);
+      addTarget('右肩', 0, -microR * 0.008, -breathShoulder * 0.022);
+      leftArmTarget.wx += hand * .024;
+      rightArmTarget.wx += hand * .024;
+      leftArmTarget.wz += hand * .018;
+      rightArmTarget.wz -= hand * .018;
+
+      // Living finger breath (staggered wave from index -> pinky so hands feel supple & alive)
+      const fingerNames = ['人指', '中指', '薬指', '小指'] as const;
+      for (let fi = 0; fi < fingerNames.length; fi++) {
+        const f = fingerNames[fi];
+        const fWave = breathe(0.75 + fi * 0.14);
+        addTarget('左' + f + '１', 0, 0, -fWave * 0.014);
+        addTarget('左' + f + '２', 0, 0, -fWave * 0.022);
+        addTarget('左' + f + '３', 0, 0, -fWave * 0.016);
+        addTarget('右' + f + '１', 0, 0, fWave * 0.014);
+        addTarget('右' + f + '２', 0, 0, fWave * 0.022);
+        addTarget('右' + f + '３', 0, 0, fWave * 0.016);
       }
+
+      // Expressive anatomical hand-shape helper (supports per-joint ratios, thumb base 親指０, and finger cascade)
+      // curls: [index, middle, ring, pinky] offset relative to relaxed standing curl (>0 curl inward, <0 open)
+      // jointRatio: [knuckle1, mid2, tip3] multipliers so open palms keep a delicate curve & cupped hands bend at mid/tip
+      const applyHandPose = (
+        side: '左' | '右',
+        weight: number,
+        curls: [number, number, number, number],
+        thumb: [number, number, number] = [0, 0, 0],
+        splay = 0,
+        jointRatio: [number, number, number] = [0.85, 1.12, 0.78],
+        cascadeWeights?: [number, number, number, number]
+      ) => {
+        if (weight <= 0.001) return;
+        const s = side === '左' ? -1 : 1;
+        addTarget(`${side}親指０`, thumb[0] * 0.55 * weight, -s * thumb[1] * 0.6 * weight, s * thumb[2] * 0.45 * weight);
+        addTarget(`${side}親指１`, thumb[0] * weight, -s * thumb[1] * weight, s * thumb[2] * weight);
+        addTarget(`${side}親指２`, 0, 0, s * thumb[2] * 0.85 * weight);
+        const splayBias = [1.0, 0.28, -0.32, -1.0];
+        for (let fi = 0; fi < 4; fi++) {
+          const f = fingerNames[fi];
+          const fw = (cascadeWeights ? cascadeWeights[fi] : 1) * weight;
+          const c = curls[fi] * fw;
+          addTarget(`${side}${f}１`, 0, s * splayBias[fi] * splay * fw, s * c * jointRatio[0]);
+          addTarget(`${side}${f}２`, 0, 0, s * c * jointRatio[1]);
+          addTarget(`${side}${f}３`, 0, 0, s * c * jointRatio[2]);
+        }
+      };
 
       // Visible, musical PC audio groove (attenuated to 10% while Aemeath herself is speaking)
       if (this.musicEnergy > 0.04 || this.musicBeat > 0.04) {
@@ -1325,6 +1667,10 @@ export class PmxPetViewer extends PmxRig {
         addTarget('右肩', 0, 0, -softBeat * 0.015);
         leftArmTarget.ty += softBeat * 0.025;
         rightArmTarget.ty -= softBeat * 0.025;
+        // Subtle natural hand-opening nuance while speaking
+        const talkOpen = -0.07 * ta - softBeat * 0.04;
+        applyHandPose('左', ta, [talkOpen, talkOpen * 0.9, talkOpen * 0.8, talkOpen * 0.7], [0, -0.03, -0.04], 0.02);
+        applyHandPose('右', ta, [talkOpen, talkOpen * 0.9, talkOpen * 0.8, talkOpen * 0.7], [0, -0.03, -0.04], 0.02);
       }
 
       // 5. Anatomically exact motions powered by 2-bone analytical arm IK
@@ -1355,10 +1701,16 @@ export class PmxPetViewer extends PmxRig {
 
         if (this.activeMotion === 'wave') {
           const waveOsc = Math.sin(p * Math.PI * 5.0);
+          const wristLag = Math.sin(p * Math.PI * 5.0 - 0.55);
+          centerDx -= 0.15 * env * bodyScale;
+          addTarget('上半身', 0, -0.035 * env, 0.025 * env);
           addTarget('上半身2', -0.02 * env, -0.06 * env, 0.035 * env);
-          addTarget('頭', -0.02 * env, -0.04 * env, 0.06 * env + waveOsc * 0.02 * env);
+          addTarget('頭', -0.02 * env, -0.04 * env, 0.065 * env + waveOsc * 0.022 * env);
           addTarget('右肩', 0, 0, -0.1 * env);
-          // Right hand raised cleanly beside ear/cheek, palm facing forward, waving left-right
+          addTarget('左肩', 0, 0, -0.025 * env);
+          leftArmTarget.tx += 0.04 * env;
+          leftArmTarget.tz += 0.03 * env;
+          // Right hand raised cleanly beside ear/cheek, palm facing forward, waving left-right with wrist follow-through
           lerpArm(
             rightArmTarget,
             {
@@ -1370,10 +1722,20 @@ export class PmxPetViewer extends PmxRig {
               pz: -0.28,
               twist: 0.15,
               wx: 0,
-              wy: waveOsc * 0.16,
-              wz: Math.sin(p * Math.PI * 5 - .32) * .14
+              wy: wristLag * 0.18,
+              wz: wristLag * 0.16
             },
             env
+          );
+          // Graceful waving palm: base opens while fingertips keep a soft living arch + subtle wave ripple
+          const wRipple = waveOsc * 0.035;
+          applyHandPose(
+            '右',
+            env,
+            [-0.14 + wRipple, -0.17 + wRipple * 0.8, -0.20 - wRipple * 0.6, -0.22 - wRipple],
+            [-0.03, -0.07, -0.11],
+            0.055,
+            [1.05, 0.72, 0.55]
           );
         } else if (this.activeMotion === 'nod') {
           const beat = Math.sin(p * Math.PI * 2) * (1 - p * 0.35) * env;
@@ -1381,15 +1743,20 @@ export class PmxPetViewer extends PmxRig {
           addTarget('首', beat * 0.08, 0, 0);
           addTarget('上半身2', beat * 0.03, 0, 0);
         } else if (this.activeMotion === 'tilt') {
-          addTarget('頭', 0.03 * env, 0.05 * env, 0.095 * env);
-          addTarget('首', 0.02 * env, 0.03 * env, 0.04 * env);
-          addTarget('上半身2', 0, 0.04 * env, 0.04 * env);
+          centerDx += 0.12 * env * bodyScale;
+          addTarget('頭', 0.03 * env, 0.05 * env, 0.11 * env);
+          addTarget('首', 0.02 * env, 0.03 * env, 0.05 * env);
+          addTarget('上半身2', 0.025 * env, 0.04 * env, 0.045 * env);
+          addTarget('左肩', 0, 0, 0.03 * env);
+          addTarget('右肩', 0, 0, 0.03 * env);
         } else if (this.activeMotion === 'happy') {
-          // Symmetric cheerful double-hand cheer near cheek/shoulder height with happy bounce!
+          // Symmetric cheerful double-hand cheer near cheek/shoulder height with happy bounce & hip sway!
           const bounce = Math.sin(p * Math.PI * 2);
-          centerDy += (bounce * 0.24 - 0.1) * env;
-          addTarget('上半身', -0.035 * env, 0, bounce * 0.035 * env);
-          addTarget('頭', -0.05 * env, 0, bounce * 0.06 * env);
+          const swayHappy = Math.sin(p * Math.PI * 2 - 0.35);
+          centerDy += (bounce * 0.24 - 0.1) * env * bodyScale;
+          centerDx += swayHappy * 0.12 * env * bodyScale;
+          addTarget('上半身', -0.035 * env, swayHappy * 0.04 * env, bounce * 0.04 * env);
+          addTarget('頭', -0.05 * env, -swayHappy * 0.03 * env, bounce * 0.065 * env);
           addTarget('左肩', 0, 0, 0.09 * env);
           addTarget('右肩', 0, 0, -0.09 * env);
           lerpArm(
@@ -1404,7 +1771,7 @@ export class PmxPetViewer extends PmxRig {
               twist: -0.1,
               wx: 0,
               wy: 0,
-              wz: 0.06
+              wz: 0.06 + bounce * 0.05
             },
             env
           );
@@ -1420,100 +1787,154 @@ export class PmxPetViewer extends PmxRig {
               twist: 0.1,
               wx: 0,
               wy: 0,
-              wz: -0.06
+              wz: -0.06 - bounce * 0.05
             },
             env
           );
+          // Cheerful lively hands: soft playful curl-to-open cascade on the bounce (never board-flat)
+          const cheerOpen = -0.10 - bounce * 0.07;
+          const cheerLag = -0.10 - Math.sin(p * Math.PI * 2 - 0.35) * 0.07;
+          applyHandPose('左', env, [cheerOpen, cheerOpen * 0.95, cheerLag * 1.05, cheerLag * 1.1], [-0.02, -0.05, -0.08], 0.045, [1.0, 0.78, 0.6]);
+          applyHandPose('右', env, [cheerOpen, cheerOpen * 0.95, cheerLag * 1.05, cheerLag * 1.1], [-0.02, -0.05, -0.08], 0.045, [1.0, 0.78, 0.6]);
         } else if (this.activeMotion === 'shy') {
           const fidget = Math.sin(p * Math.PI * 3) * 0.03 * env;
-          addTarget('上半身', 0.04 * env, -0.08 * env + fidget, -0.025 * env);
-          addTarget('頭', 0.11 * env, 0.07 * env, -0.09 * env);
+          centerDy -= 0.09 * env * bodyScale;
+          centerDx -= 0.10 * env * bodyScale;
+          addTarget('上半身', 0.045 * env, -0.08 * env + fidget, -0.025 * env);
+          addTarget('頭', 0.11 * env, 0.07 * env, -0.095 * env);
           // Hands brought gently together in front of chest/tummy
           lerpArm(
             leftArmTarget,
-            { tx: -0.13 + fidget, ty: -0.45, tz: 0.55, px: 0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0, wy: 0, wz: 0 },
+            { tx: -0.13 + fidget, ty: -0.45, tz: 0.55, px: 0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0.08, wy: 0, wz: 0 },
             env
           );
           lerpArm(
             rightArmTarget,
-            { tx: 0.13 + fidget, ty: -0.45, tz: 0.55, px: -0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0, wy: 0, wz: 0 },
+            { tx: 0.13 + fidget, ty: -0.45, tz: 0.55, px: -0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0.08, wy: 0, wz: 0 },
             env
           );
+          // Bashful softly curled fingertips fidgeting gently
+          const shyCurl = 0.24 + fidget * 1.2;
+          applyHandPose('左', env, [shyCurl * 0.8, shyCurl, shyCurl * 1.1, shyCurl * 1.15], [0.05, 0.08, 0.14], -0.02);
+          applyHandPose('右', env, [shyCurl * 0.8, shyCurl, shyCurl * 1.1, shyCurl * 1.15], [0.05, 0.08, 0.14], -0.02);
         } else if (this.activeMotion === 'stretch') {
-          // Symmetric graceful overhead stretch
-          addTarget('上半身', -0.07 * env, 0, 0);
-          addTarget('上半身2', -0.06 * env, 0, 0);
-          addTarget('頭', -0.07 * env, 0, 0.04 * env);
+          // Symmetric graceful overhead stretch with 2-phase organic hand choreography:
+          // Phase 1 (lift): cozy gentle finger curl -> Phase 2 (peak): cascading soft open arc -> Phase 3 (exhale): relax
+          const exhale = smoothEnvelope((p - 0.68) / 0.32, 0.4, 0.6);
+          const cozyCurlPhase = smoothEnvelope(p / 0.44, 0.4, 0.55);
+          const unfurlAt = (delay: number) => smoothEnvelope((p - 0.34 - delay) / 0.42, 0.42, 0.55);
+          const unfurlCascade: [number, number, number, number] = [
+            unfurlAt(0.0),
+            unfurlAt(0.035),
+            unfurlAt(0.07),
+            unfurlAt(0.105)
+          ];
+          const wristArch = unfurlAt(0.04);
+          centerDy += (0.09 * env - 0.07 * exhale) * bodyScale;
+          addTarget('上半身', -0.075 * env, 0, 0);
+          addTarget('上半身2', -0.065 * env, 0, 0);
+          addTarget('頭', -0.07 * env, 0, 0.045 * env);
           addTarget('左肩', 0, 0, 0.16 * env);
           addTarget('右肩', 0, 0, -0.16 * env);
           lerpArm(
             leftArmTarget,
-            { tx: 0.26, ty: 0.84, tz: 0.28, px: 0.62, py: -0.25, pz: 0.55, twist: -0.25, wx: 0, wy: 0, wz: 0.1 },
+            { tx: 0.26, ty: 0.84, tz: 0.28, px: 0.62, py: -0.25, pz: 0.55, twist: -0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: 0.12 },
             env
           );
           lerpArm(
             rightArmTarget,
-            { tx: -0.26, ty: 0.84, tz: 0.28, px: -0.62, py: -0.25, pz: 0.55, twist: 0.25, wx: 0, wy: 0, wz: -0.1 },
+            { tx: -0.26, ty: 0.84, tz: 0.28, px: -0.62, py: -0.25, pz: 0.55, twist: 0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: -0.12 },
             env
           );
+          // Cozy stretch curl while raising arms
+          applyHandPose('左', cozyCurlPhase * 0.85, [0.24, 0.3, 0.34, 0.36], [0.04, 0.08, 0.14], -0.015, [0.9, 1.15, 0.85]);
+          applyHandPose('右', cozyCurlPhase * 0.85, [0.24, 0.3, 0.34, 0.36], [0.04, 0.08, 0.14], -0.015, [0.9, 1.15, 0.85]);
+          // Cascading graceful unfurl at peak (keeps gentle feminine arch — middle & ring slightly softer than index & pinky)
+          applyHandPose('左', env, [-0.15, -0.11, -0.13, -0.2], [-0.04, -0.08, -0.12], 0.055, [1.1, 0.62, 0.45], unfurlCascade);
+          applyHandPose('右', env, [-0.15, -0.11, -0.13, -0.2], [-0.04, -0.08, -0.12], 0.055, [1.1, 0.62, 0.45], unfurlCascade);
         } else if (this.activeMotion === 'yawn') {
           // Right hand gently covers mouth (computed directly from live head bone position!)
           yawnMouth = env * 0.72;
           yawnBlink = env * 0.92;
+          const yawnSoft = Math.sin(p * Math.PI);
           addTarget('上半身', -0.03 * env, 0, 0);
-          addTarget('頭', -0.06 * env, 0.03 * env, 0.05 * env);
-          addTarget('右肩', 0, 0, -0.06 * env);
+          addTarget('頭', -0.05 * env, 0.03 * env, 0.045 * env);
+          addTarget('右肩', 0, 0, -0.05 * env);
           rightWorldBlend = env;
           lerpArm(
             rightArmTarget,
-            { tx: 0.04, ty: 0.22, tz: 0.45, px: -0.52, py: -0.78, pz: 0.22, twist: -0.25, wx: 0.08, wy: 0, wz: 0 },
-            env
-          );
-        } else if (this.activeMotion === 'lookAround') {
-          const lookOsc = Math.sin(p * Math.PI * 2);
-          addTarget('上半身2', 0, lookOsc * 0.14 * env, lookOsc * 0.03 * env);
-          addTarget('首', 0, lookOsc * 0.16 * env, 0);
-          addTarget('頭', -0.02 * env, lookOsc * 0.26 * env, -lookOsc * 0.07 * env);
-          addTarget('両目', 0, lookOsc * 0.14 * env, 0);
-        } else if (this.activeMotion === 'swayDance') {
-          // Cute rhythmic sway: hands bent comfortably near waist/chest height swaying with hips & head
-          const beat = Math.sin(p * Math.PI * 4);
-          centerDx += beat * 0.26 * env;
-          centerDy -= Math.abs(beat) * 0.12 * env;
-          addTarget('上半身', -0.015 * env, -beat * 0.06 * env, beat * 0.065 * env);
-          addTarget('頭', 0, beat * 0.06 * env, -beat * 0.09 * env);
-          lerpArm(
-            leftArmTarget,
             {
-              tx: 0.28 + beat * 0.08,
-              ty: -0.34 + beat * 0.12,
-              tz: 0.36,
-              px: 0.45,
-              py: -0.78,
-              pz: -0.42,
-              twist: 0,
-              wx: 0,
-              wy: 0,
-              wz: beat * 0.08
+              tx: 0.02,
+              ty: 0.08,
+              tz: 0.46,
+              px: -0.45,
+              py: -0.82,
+              pz: 0.18,
+              twist: 0.22,
+              wx: -0.72 * yawnSoft,
+              wy: 0.08 * yawnSoft,
+              wz: 0.08 * yawnSoft
             },
             env
           );
+          // Back of hand facing viewer, softly together fingers gently covering mouth & nose (zero clipping)
+          applyHandPose('右', env, [-0.14, -0.14, -0.13, -0.11], [-0.03, -0.06, -0.08], -0.03, [0.8, 0.72, 0.62]);
+        } else if (this.activeMotion === 'lookAround') {
+          const lookOsc = Math.sin(p * Math.PI * 2);
+          centerDx += lookOsc * 0.09 * env * bodyScale;
+          addTarget('上半身2', 0, lookOsc * 0.14 * env, lookOsc * 0.035 * env);
+          addTarget('首', 0, lookOsc * 0.16 * env, 0);
+          addTarget('頭', -0.02 * env, lookOsc * 0.26 * env, -lookOsc * 0.075 * env);
+          addTarget('両目', 0, lookOsc * 0.14 * env, 0);
+          leftArmTarget.tx += lookOsc * 0.025 * env;
+          rightArmTarget.tx += lookOsc * 0.025 * env;
+        } else if (this.activeMotion === 'swayDance') {
+          // Aemeath idol humming/singing sway: right hand gently raised near chest/chin like holding a mic,
+          // left hand gracefully expressing outward with flowing wrist lag and rhythmic hip sway!
+          const beat = Math.sin(p * Math.PI * 4);
+          const beatLag = Math.sin(p * Math.PI * 4 - 0.55);
+          centerDx += beat * 0.24 * env * bodyScale;
+          centerDy -= Math.abs(beat) * 0.10 * env * bodyScale;
+          addTarget('上半身', -0.02 * env, -beat * 0.065 * env, beat * 0.055 * env);
+          addTarget('上半身2', -0.015 * env, -beatLag * 0.045 * env, beatLag * 0.035 * env);
+          addTarget('頭', -0.015 * env, beatLag * 0.065 * env, -beatLag * 0.085 * env);
+          addTarget('右肩', 0, 0, -0.05 * env);
+          addTarget('左肩', 0, 0, 0.04 * env + beat * 0.025 * env);
           lerpArm(
             rightArmTarget,
             {
-              tx: -0.28 + beat * 0.08,
-              ty: -0.34 - beat * 0.12,
-              tz: 0.36,
-              px: -0.45,
-              py: -0.78,
-              pz: -0.42,
-              twist: 0,
-              wx: 0,
-              wy: 0,
-              wz: beat * 0.08
+              tx: -0.04 + beat * 0.03,
+              ty: 0.08 + Math.abs(beat) * 0.03,
+              tz: 0.44,
+              px: -0.42,
+              py: -0.82,
+              pz: -0.25,
+              twist: -0.18,
+              wx: 0.12,
+              wy: -0.08,
+              wz: beatLag * 0.07
             },
             env
           );
+          lerpArm(
+            leftArmTarget,
+            {
+              tx: 0.42 + beat * 0.09,
+              ty: -0.28 + beatLag * 0.11,
+              tz: 0.34,
+              px: 0.48,
+              py: -0.78,
+              pz: -0.35,
+              twist: 0.08,
+              wx: 0.04,
+              wy: 0.06,
+              wz: -0.08 + beatLag * 0.14
+            },
+            env
+          );
+          // Right hand: delicate idol mic grip (pinky slightly lifted); Left hand: graceful anime expressive palm
+          applyHandPose('右', env, [0.42, 0.48, 0.44, 0.12], [0.06, 0.14, 0.22], -0.01);
+          applyHandPose('左', env, [-0.16, 0.06, 0.1, -0.2], [-0.03, -0.06, -0.1], 0.05);
         } else if (this.activeMotion === 'pet') {
           // Cute head-pat reaction: leans gently into the pat, nuzzles softly (eye closing handled cleanly by expression)
           const nuzzle = Math.sin(p * Math.PI * 4.0);
@@ -1524,6 +1945,9 @@ export class PmxPetViewer extends PmxRig {
           addTarget('頭', 0.07 * env, nuzzle * 0.06 * env, 0.045 * env + nuzzle * 0.05 * env);
           addTarget('左肩', 0, 0, 0.05 * env);
           addTarget('右肩', 0, 0, -0.05 * env);
+          // Softly curled relaxed happy fingers
+          applyHandPose('左', env, [0.14, 0.18, 0.2, 0.22], [0.02, 0.04, 0.06], -0.01);
+          applyHandPose('右', env, [0.14, 0.18, 0.2, 0.22], [0.02, 0.04, 0.06], -0.01);
         } else if (this.activeMotion === 'farewell') {
           // Cheerful goodbye wave + gentle bow before leaving
           const waveOsc = Math.sin(p * Math.PI * 6.0);
@@ -1548,6 +1972,7 @@ export class PmxPetViewer extends PmxRig {
             },
             env
           );
+          applyHandPose('右', env, [-0.14, -0.17, -0.2, -0.22], [-0.03, -0.07, -0.11], 0.055, [1.05, 0.72, 0.55]);
         } else if (this.activeMotion === 'walk') {
           // Light stepping bounce & gentle natural arm swing for walking off/onto screen
           const step = Math.sin(p * Math.PI * 4.0);
@@ -1566,11 +1991,14 @@ export class PmxPetViewer extends PmxRig {
       if (centerBone && centerRestPos) {
         centerBone.position.lerp(
           this.vectors[18].set(centerRestPos.x + centerDx, centerRestPos.y + centerDy, centerRestPos.z),
-          1 - Math.exp(-dt * 12)
+          1 - Math.exp(-dt * 7.2)
         );
       }
 
-      const boneLerp = 1 - Math.exp(-dt * 9.5);
+      const torsoLerp = 1 - Math.exp(-dt * 6.8);
+      const headLerp = 1 - Math.exp(-dt * 9.2);
+      const fingerLerp = 1 - Math.exp(-dt * 11.0);
+      const armLerp = 1 - Math.exp(-dt * 7.4);
       const allManagedBones = new Set<string>([...Object.keys(targets), ...this.smoothOffsets.keys()]);
       for (const name of allManagedBones) {
         const bone = this.boneMap.get(name);
@@ -1582,9 +2010,11 @@ export class PmxPetViewer extends PmxRig {
           cur = { x: 0, y: 0, z: 0 };
           this.smoothOffsets.set(name, cur);
         }
-        cur.x += (tgt[0] - cur.x) * boneLerp;
-        cur.y += (tgt[1] - cur.y) * boneLerp;
-        cur.z += (tgt[2] - cur.z) * boneLerp;
+        const isFinger = name.includes('指');
+        const rate = isFinger ? fingerLerp : (name === '頭' || name === '首' || name === '両目') ? headLerp : torsoLerp;
+        cur.x += (tgt[0] - cur.x) * rate;
+        cur.y += (tgt[1] - cur.y) * rate;
+        cur.z += (tgt[2] - cur.z) * rate;
         // Apply pursuit after pose filtering to avoid adding another 105 ms of lag.
         const rot = bone.rotation;
         rot.set(rest.x + cur.x, rest.y + cur.y, rest.z + cur.z);
@@ -1599,16 +2029,33 @@ export class PmxPetViewer extends PmxRig {
           rot.z -= this.gazeX * 0.022;
         }
         if (name === '両目') {
-          rot.x -= this.eyeY * 0.080;
-          rot.y += this.eyeX * 0.125;
+          rot.x -= this.eyeY * 0.095;
+          rot.y += this.eyeX * 0.145;
+        }
+      }
+
+      // Apply eyeball gaze directly to 左目 / 右目 (PMX models use 両目 via Grant, so driving them directly guarantees tracking)
+      const eyeOffset = this.smoothOffsets.get('両目');
+      const eyeCurX = eyeOffset ? eyeOffset.x : 0;
+      const eyeCurY = eyeOffset ? eyeOffset.y : 0;
+      for (const eyeName of ['左目', '右目']) {
+        const eb = this.boneMap.get(eyeName);
+        const er = this.restEuler.get(eyeName);
+        if (eb && er) {
+          eb.rotation.set(
+            er.x + eyeCurX - this.eyeY * 0.105,
+            er.y + eyeCurY + this.eyeX * 0.155,
+            er.z
+          );
         }
       }
 
       // 5.5. Smoothly solve Left & Right 2-bone analytical arm IK
-      lerpArm(this.smoothLeftArm, leftArmTarget, boneLerp);
-      lerpArm(this.smoothRightArm, rightArmTarget, boneLerp);
+      lerpArm(this.smoothLeftArm, leftArmTarget, armLerp);
+      lerpArm(this.smoothRightArm, rightArmTarget, armLerp);
+      this.smoothRightWorldBlend += (rightWorldBlend - this.smoothRightWorldBlend) * armLerp;
 
-      if (rightWorldBlend > 0.01 && this.rightArmRig) {
+      if (this.smoothRightWorldBlend > 0.01 && this.rightArmRig) {
         const headBone = this.boneMap.get('頭');
         if (headBone) {
           const headPos = this.vectors[16];
@@ -1616,16 +2063,16 @@ export class PmxPetViewer extends PmxRig {
           headBone.getWorldPosition(headPos);
           this.rightArmRig.upper.getWorldPosition(sPos);
           const armLen = this.rightArmRig.upperLen + this.rightArmRig.lowerLen;
-          // Place wrist just below & in front of mouth so fingertips gently cover her yawn
+          // Place wrist cleanly in front of chin so back of hand faces viewer and covers mouth & nose with zero bangs/face clipping
           const mouthWristTarget = this.vectors[19].set(
-            -.05 * armLen, -.02 * armLen, .28 * armLen
+            -.045 * armLen, -.165 * armLen, .42 * armLen
           ).applyQuaternion(headBone.getWorldQuaternion(this.quats[0])).add(headPos);
           const curRightWorld = this.vectors[20].set(
             sPos.x + this.smoothRightArm.tx * armLen,
             sPos.y + this.smoothRightArm.ty * armLen,
             sPos.z + this.smoothRightArm.tz * armLen
           );
-          rightWorldOverride = curRightWorld.lerp(mouthWristTarget, rightWorldBlend);
+          rightWorldOverride = curRightWorld.lerp(mouthWristTarget, this.smoothRightWorldBlend);
         }
       }
 
@@ -1669,6 +2116,34 @@ export class PmxPetViewer extends PmxRig {
       }
 
       this.updateLipSyncOnly(dt, targetPreset['あ'] ?? 0, Math.max(targetPreset['お'] ?? 0, yawnMouth));
+
+      // 8. Universal smooth VMD-exit SLERP crossfade back into live standing pose (adapts to any VMD!)
+      if (this.vmdExitQuats && this.vmdExitPos) {
+        this.vmdExitElapsed += dt;
+        const progress = THREE.MathUtils.clamp(this.vmdExitElapsed / Math.max(this.vmdExitDuration, 0.05), 0, 1);
+        // Smoothstep cubic ease-out: 1.0 at VMD end -> 0.0 at standing pose
+        const w = 1 - progress * progress * (3 - 2 * progress);
+        if (w > 0.001) {
+          for (const [name, bone] of this.boneMap.entries()) {
+            const sq = this.vmdExitQuats.get(name);
+            if (sq) bone.quaternion.slerp(sq, w);
+            const sp = this.vmdExitPos.get(name);
+            if (sp) bone.position.lerp(sp, w);
+          }
+          if (this.vmdExitMorphs && this.mesh.morphTargetInfluences) {
+            const inf = this.mesh.morphTargetInfluences;
+            const len = Math.min(inf.length, this.vmdExitMorphs.length);
+            for (let i = 0; i < len; i++) {
+              inf[i] = inf[i] * (1 - w) + this.vmdExitMorphs[i] * w;
+            }
+          }
+        }
+        if (progress >= 1) {
+          this.vmdExitQuats = null;
+          this.vmdExitPos = null;
+          this.vmdExitMorphs = null;
+        }
+      }
     }
 
     this.frameModel(dt,motionEnergy);
@@ -1685,16 +2160,25 @@ export class PmxPetViewer extends PmxRig {
       if (b && q) b.quaternion.copy(q);
     }
 
-    // Natural contrapposto foot placement: left foot slightly inward & forward, right foot supporting
+    // Natural poised standing foot placement scaled proportionally across all outfits (uniform, battle, child)
+    const legScale = THREE.MathUtils.clamp(this.modelHeight / 17.5, 0.72, 1.05);
     const leftIk = this.boneMap.get('左足ＩＫ');
     const leftIkRest = this.restPos.get('左足ＩＫ');
     if (leftIk && leftIkRest) {
-      leftIk.position.set(leftIkRest.x - 0.32, leftIkRest.y + .24 * Math.max(0, stride) ** 2, leftIkRest.z + 0.52);
+      leftIk.position.set(
+        leftIkRest.x - 0.08 * legScale,
+        leftIkRest.y + 0.24 * legScale * Math.max(0, stride) ** 2,
+        leftIkRest.z + (0.28 + stride * 0.45) * legScale
+      );
     }
     const rightIk = this.boneMap.get('右足ＩＫ');
     const rightIkRest = this.restPos.get('右足ＩＫ');
     if (rightIk && rightIkRest) {
-      rightIk.position.set(rightIkRest.x + 0.24, rightIkRest.y + .24 * Math.max(0, -stride) ** 2, rightIkRest.z - 0.32);
+      rightIk.position.set(
+        rightIkRest.x + 0.08 * legScale,
+        rightIkRest.y + 0.24 * legScale * Math.max(0, -stride) ** 2,
+        rightIkRest.z + (-0.18 - stride * 0.45) * legScale
+      );
     }
 
     if (this.ikSolver) {

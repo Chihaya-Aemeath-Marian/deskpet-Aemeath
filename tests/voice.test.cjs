@@ -12,7 +12,7 @@ require.extensions['.ts'] = (mod,file) => {
 const {bindQuickLanguage,bindSpeed,previewVoice} = require('../src/ui/voice.ts');
 const {shell} = require('../src/ui/shell.ts');
 const {translate} = require('../electron/i18n.cjs');
-const languages = ['zh','ja','en','ko'];
+const languages = ['ja','zh','en','ko'];
 
 test('chat keeps both status indicators and links TTS to settings without a launch button',()=>{
   const talk = shell.slice(shell.indexOf('id="panel-talk"'),shell.indexOf('id="panel-expr"'));

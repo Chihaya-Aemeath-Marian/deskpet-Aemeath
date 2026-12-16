@@ -25,10 +25,26 @@ export interface LlmProfile {
   apiKey: string;
 }
 
+export type MaterialPartId = 'face' | 'eye' | 'skin' | 'hair' | 'cloth' | 'accent';
+
+export interface PartAdjust {
+  brightness: number; // 0.6 .. 1.5 (default 1.0)
+  saturation: number; // 0.5 .. 1.6 (default 1.0)
+  rim: number;        // 0.0 .. 2.0 (default 1.0)
+  specular: number;   // 0.0 .. 2.0 (default 1.0)
+  glow: number;       // 0.0 .. 2.0 (default 1.0)
+}
+
 export interface LightingConfig {
   brightness: number; // 0.6 .. 1.6 (default 1.0)
   warmth: number;     // -1.0 (cool) .. +1.0 (warm), default 0
   rim: number;        // 0 .. 2.0 (default 1.0)
+  contrast?: number;  // 0.75 .. 1.35 (default 1.04)
+  saturation?: number;// 0.6 .. 1.4 (default 1.08)
+  skinSoft?: number;  // 0 .. 1.0 (default 0.55)
+  specular?: number;  // 0 .. 2.0 (default 1.0)
+  lightAngle?: number;// -90 .. +90 deg (default 25)
+  parts?: Partial<Record<MaterialPartId, PartAdjust>>;
 }
 
 export interface LangProfile {
@@ -59,6 +75,9 @@ export type MotionId =
 export interface VmdFileEntry {
   name: string;
   path: string;
+  propPmxPath?: string;
+  propVmdPath?: string;
+  audioPath?: string;
 }
 
 export type ExpressionId =
@@ -85,6 +104,7 @@ export interface PetConfig {
   activeOutfitId: string;
   outfits: OutfitPreset[];
   vmdDir: string;
+  vmdVolume?: number;
   autoBehavior: boolean;
   reminderMinutes: number; // 0 = off, 30, 60, -1 = hourly (:00)
   longTermMemoryEnabled: boolean;
@@ -181,7 +201,7 @@ export type Runtime = {
   version:number; gameMode:boolean; petHidden:boolean; active:boolean; appHidden:boolean; controlVisible:boolean; alwaysOnTop:boolean;
 };
 type Viewer = import('./pet/PmxPetViewer').PmxPetViewer;
-type Methods = 'setExpression'|'playMotion'|'setAutoBehavior'|'setMusicReaction'|'setLipSync'|'setVmdLibrary'|'playRandomVmd'|'stopVmd'|'setLighting'|'triggerNod'|'setViewMode';
+type Methods = 'setExpression'|'playMotion'|'setAutoBehavior'|'setMusicReaction'|'setLipSync'|'setVmdLibrary'|'playRandomVmd'|'playVmd'|'stopVmd'|'setVmdVolume'|'setLighting'|'triggerNod'|'setViewMode';
 export type StageCommand = { [M in Methods]: {type:M; args:Parameters<Viewer[M]>} }[Methods]
   | {type:'bubble'; text:string; duration?:number}
   | {type:'load'; path:string}

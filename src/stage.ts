@@ -38,6 +38,7 @@ export async function start() {
     }
     state = next;
     canvas.classList.toggle('pet-hidden',next.petHidden);
+    viewer.setGameMode(next.gameMode);
     viewer.setRendering(next.active && !document.hidden);
     recheck();
   }
@@ -78,7 +79,9 @@ export async function start() {
       case 'setLipSync': viewer.setLipSync(...c.args); break;
       case 'setVmdLibrary': viewer.setVmdLibrary(...c.args); break;
       case 'playRandomVmd': viewer.playRandomVmd(...c.args); break;
+      case 'playVmd': viewer.playVmd(...c.args); break;
       case 'stopVmd': viewer.stopVmd(...c.args); break;
+      case 'setVmdVolume': viewer.setVmdVolume(...c.args); break;
       case 'setLighting': viewer.setLighting(...c.args); break;
       case 'triggerNod': viewer.triggerNod(...c.args); break;
     }

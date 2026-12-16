@@ -27,7 +27,7 @@ export const shell = `
         </button>
         <span id="affection-badge" class="badge" style="margin-left:4px;" data-title="好感度">♥ Lv.1</span>
         <select id="lang-quick-select" class="input" data-title="outputLanguage">
-          <option value="zh">中文</option><option value="ja">日本語</option>
+          <option value="ja">日本語</option><option value="zh">中文</option>
           <option value="en">English</option><option value="ko">한국어</option>
         </select>
         <select id="voice-quick-select" class="input"  data-title="使用する音声プリセットを切替"></select>
@@ -57,6 +57,16 @@ export const shell = `
         <button id="btn-vmd-random" class="btn" data-text="VMDランダム"></button>
         <button id="btn-vmd-stop" class="btn" data-text="VMD停止"></button>
         <span id="vmd-status" class="status-text" style="margin-left:auto;">VMD </span>
+      </div>
+      <div class="row" style="margin-top:8px;align-items:center;">
+        <select id="vmd-select" class="input" style="flex:1;min-width:0;"></select>
+        <button id="btn-vmd-play" class="btn primary" data-text="VMD再生"></button>
+        <button id="btn-vmd-refresh" class="btn" data-text="更新"></button>
+      </div>
+      <div class="row" style="margin-top:6px;align-items:center;">
+        <span class="label" data-text="VMD音量" style="min-width:62px;"></span>
+        <input id="vmd-volume" type="range" min="0" max="100" step="1" value="85" style="flex:1;" />
+        <span id="vmd-volume-val" class="status-text" style="min-width:36px;text-align:right;">85%</span>
       </div>
     </div>
 
@@ -105,20 +115,95 @@ export const shell = `
 
       <div class="divider"></div>
 
+      <div class="row wrap" id="light-part-tabs">
+        <button class="btn part-tab active" data-part="all" data-text="部位全体"></button>
+        <button class="btn part-tab" data-part="face" data-text="部位顔"></button>
+        <button class="btn part-tab" data-part="eye" data-text="部位目"></button>
+        <button class="btn part-tab" data-part="skin" data-text="部位肌"></button>
+        <button class="btn part-tab" data-part="hair" data-text="部位髪"></button>
+        <button class="btn part-tab" data-part="cloth" data-text="部位服"></button>
+        <button class="btn part-tab" data-part="accent" data-text="部位飾"></button>
+      </div>
+
+      <div id="light-global-box">
+      <div class="row wrap">
+        <span class="label" data-text="質感プリセット"></span>
+        <button class="btn look-preset" data-preset="standard" data-text="標準"></button>
+        <button class="btn look-preset" data-preset="game" data-text="ゲーム風"></button>
+        <button class="btn look-preset" data-preset="soft" data-text="ふんわり"></button>
+        <button class="btn look-preset" data-preset="night" data-text="ナイト"></button>
+      </div>
       <div class="row">
         <span class="label" data-text="明るさ"></span>
         <input id="cfg-light-bright" type="range" min="0.6" max="1.6" step="0.05" value="1.0" style="flex:1;" />
-        <span id="cfg-light-bright-val" class="status-text" style="min-width:34px;text-align:right;">1.0</span>
+        <span id="cfg-light-bright-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
       </div>
       <div class="row">
         <span class="label" data-text="色温度"></span>
-        <input id="cfg-light-warm" type="range" min="-1" max="1" step="0.1" value="0" style="flex:1;" />
-        <span id="cfg-light-warm-val" class="status-text" style="min-width:34px;text-align:right;">0.0</span>
+        <input id="cfg-light-warm" type="range" min="-1" max="1" step="0.05" value="0" style="flex:1;" />
+        <span id="cfg-light-warm-val" class="status-text" style="min-width:36px;text-align:right;">0.0</span>
       </div>
       <div class="row">
         <span class="label" data-text="リム光"></span>
-        <input id="cfg-light-rim" type="range" min="0" max="2" step="0.1" value="1.0" style="flex:1;" />
-        <span id="cfg-light-rim-val" class="status-text" style="min-width:34px;text-align:right;">1.0</span>
+        <input id="cfg-light-rim" type="range" min="0" max="2" step="0.05" value="1.0" style="flex:1;" />
+        <span id="cfg-light-rim-val" class="status-text" style="min-width:36px;text-align:right;">1.0</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="コントラスト"></span>
+        <input id="cfg-light-contrast" type="range" min="0.75" max="1.35" step="0.02" value="1.04" style="flex:1;" />
+        <span id="cfg-light-contrast-val" class="status-text" style="min-width:36px;text-align:right;">1.04</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="彩度"></span>
+        <input id="cfg-light-sat" type="range" min="0.6" max="1.4" step="0.02" value="1.08" style="flex:1;" />
+        <span id="cfg-light-sat-val" class="status-text" style="min-width:36px;text-align:right;">1.08</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="肌ソフト"></span>
+        <input id="cfg-light-skin" type="range" min="0" max="1" step="0.05" value="0.55" style="flex:1;" />
+        <span id="cfg-light-skin-val" class="status-text" style="min-width:36px;text-align:right;">0.55</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="ツヤ・質感"></span>
+        <input id="cfg-light-spec" type="range" min="0" max="2" step="0.05" value="1.0" style="flex:1;" />
+        <span id="cfg-light-spec-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="光源角度"></span>
+        <input id="cfg-light-angle" type="range" min="-90" max="90" step="5" value="25" style="flex:1;" />
+        <span id="cfg-light-angle-val" class="status-text" style="min-width:36px;text-align:right;">25°</span>
+      </div>
+      </div>
+
+      <div id="light-part-box" style="display:none;">
+      <div class="row">
+        <span class="label" data-text="明るさ"></span>
+        <input id="cfg-part-bright" type="range" min="0.6" max="1.5" step="0.02" value="1.0" style="flex:1;" />
+        <span id="cfg-part-bright-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="彩度"></span>
+        <input id="cfg-part-sat" type="range" min="0.5" max="1.6" step="0.02" value="1.0" style="flex:1;" />
+        <span id="cfg-part-sat-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="リム光"></span>
+        <input id="cfg-part-rim" type="range" min="0" max="2" step="0.05" value="1.0" style="flex:1;" />
+        <span id="cfg-part-rim-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="ツヤ・質感"></span>
+        <input id="cfg-part-spec" type="range" min="0" max="2" step="0.05" value="1.0" style="flex:1;" />
+        <span id="cfg-part-spec-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
+      </div>
+      <div class="row">
+        <span class="label" data-text="発光"></span>
+        <input id="cfg-part-glow" type="range" min="0" max="2" step="0.05" value="1.0" style="flex:1;" />
+        <span id="cfg-part-glow-val" class="status-text" style="min-width:36px;text-align:right;">1.00</span>
+      </div>
+      <div class="row">
+        <button class="btn" id="btn-part-reset" data-text="部位リセット"></button>
+      </div>
       </div>
 
       <div class="divider"></div>

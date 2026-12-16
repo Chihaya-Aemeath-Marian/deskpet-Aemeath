@@ -11,9 +11,10 @@ chat-history.json
 memory.json
 audio-cache/
 
-# User motion files (keep folder via .gitkeep)
+# User motion files (keep folder via .gitkeep and usage guide)
 motions/*
 !motions/.gitkeep
+!motions/HOW_TO_USE.md
 
 # User 3D models & archives (keep folder layout only)
 models/**
