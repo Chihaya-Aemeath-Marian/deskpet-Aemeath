@@ -22,15 +22,15 @@ type IdleStance = 'relaxedL' | 'relaxedR' | 'attentive' | 'gentleSway';
 
 const BASE_EXPRESSION_PRESETS: Record<ExpressionId, Record<string, number>> = {
   normal: {},
-  smile: { 笑い: 1.0, にこり: 0.5, 口角上げ: 0.45 },
-  happy: { 笑い: 1.0, にこり: 0.95, 口角上げ: 0.85, あ: 0.22 },
-  wink: { ウィンク: 1.0, にこり: 0.45, 口角上げ: 0.35 },
-  angry: { 怒り: 1.0, ｷﾘｯ: 0.65, '( ￣っ￣)ﾑｩ': 0.5 },
-  sad: { 困る: 1.0, 垂れ目: 0.7 },
-  surprised: { びっくり: 1.0, お: 0.45 },
-  tsun: { じと目: 0.9, 怒り: 0.35, '( ￣っ￣)ﾑｩ': 0.75 },
+  smile: { 笑い: 1.0, にこり: .48, 口角上げ: .38, にやり: .14 },
+  happy: { 笑い: 1.0, 笑い目: .16, '(*´∀｀*)': .16, にこり: .82, 口角上げ: .62, 口横広げ: .16, あ: .26 },
+  wink: { ウィンク: 1.0, にこり: .45, にやり: .32, 口角上げ: .24 },
+  angry: { 怒り: .78, 真面目: .18, 口角下げ: .24, "∧": .18 },
+  sad: { 困る: .85, 垂れ目: .52, 口角下げ: .25 },
+  surprised: { びっくり: .91, 瞳小: .13, お: 0.45 },
+  tsun: { じと目: .74, 怒り: .35, 口横狭め: .3 },
   star: { 星目: 1.0, にこり: 0.65, 口角上げ: 0.4 },
-  heart: { はぁと: 1.0, にこり: 0.55, 口角上げ: 0.4 }
+  heart: { はぁと: 1.0, 照れ: .35, にこり: 0.55, 口角上げ: 0.4 }
 };
 
 const EYE_CLOSED_EXPRESSIONS = new Set<ExpressionId>(['smile', 'happy', 'wink']);
@@ -67,9 +67,30 @@ interface PmxGrant {
 }
 
 function pointerGaze(value: number) {
-  const t = (Math.min(1, Math.abs(value)) - .14) / .86;
-  return t <= Number.EPSILON ? 0 : Math.sign(value) * Math.tanh(t ** 1.35 * .88) / Math.tanh(.88);
+  const t = (Math.min(1, Math.abs(value)) - .06) / .94;
+  return t <= Number.EPSILON ? 0 : Math.sign(value) * Math.tanh(Math.pow(t, 1.15) * 1.15) / Math.tanh(1.15);
 }
+
+// Exact critically damped solution for a constant target over this frame.
+class Pursuit {
+  private velocity = 0;
+  constructor(private readonly omega: number) {}
+
+  step(value: number, target: number, dt: number) {
+    const error = value - target;
+    const impulse = (this.velocity + this.omega * error) * dt;
+    const decay = Math.exp(-this.omega * dt);
+    this.velocity = (this.velocity - this.omega * impulse) * decay;
+    const offset = (error + impulse) * decay;
+    if (error * offset <= 0) {
+      this.velocity = 0;
+      return target;
+    }
+    return target + offset;
+  }
+}
+
+const LIGHT = { fill: 1.42, key: 0.89, rim: 0.52 };
 
 interface ArmRig {
   side: 1 | -1; // +1 = Left (+X), -1 = Right (-X)
@@ -122,7 +143,36 @@ function windowsPathToPetUrl(winPath: string): string {
   return `pet-file://local/${parts.join('/')}`;
 }
 
+function measureDress(mesh: THREE.SkinnedMesh, hip: THREE.Bone | undefined, arm: ArmRig | null) {
+  if (!hip || !arm) return null;
+  const {position, skinIndex, skinWeight} = mesh.geometry.attributes;
+  const origin = hip.getWorldPosition(new THREE.Vector3()).sub(mesh.position);
+  const length = arm.upperLen + arm.lowerLen;
+  const step = length / 20;
+  const top = arm.upper.getWorldPosition(new THREE.Vector3()).y - mesh.position.y - origin.y - length*.3;
+  const rows = Array.from({length:21},()=>({x:0,z:0}));
+  const body = mesh.skeleton.bones.map(b=>/^(上半身|下半身|スカート|腰)/.test(b.name));
+  for (let i=0;i<position.count;i++) {
+    const row = rows[Math.round((top+origin.y-position.getY(i))/step)];
+    if (!row) continue;
+    let dominant = 0;
+    for (let k=1;k<4;k++) {
+      if (skinWeight.getComponent(i,k)>skinWeight.getComponent(i,dominant)) dominant=k;
+    }
+    if (!body[skinIndex.getComponent(i,dominant)]) continue;
+    row.x = Math.max(row.x,Math.abs(position.getX(i)-origin.x));
+    row.z = Math.max(row.z,position.getZ(i)-origin.z);
+  }
+  // Sparse horizontal edge loops leave dips between successive rings.
+  const envelope = rows.map((_,i)=>{
+    const band = rows.slice(Math.max(0,i-2),i+3);
+    return {x:Math.max(...band.map(r=>r.x)),z:Math.max(...band.map(r=>r.z))};
+  });
+  return {hip,rows:envelope,step,top};
+}
+
 class PmxRig {
+  protected dress: ReturnType<typeof measureDress> = null;
   protected mesh: THREE.SkinnedMesh | null = null;
   protected boneMap = new Map<string, THREE.Bone>();
   protected restEuler = new Map<string, THREE.Euler>();
@@ -148,7 +198,12 @@ class PmxRig {
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const mat of mats) {
       if ('shininess' in mat && typeof mat.shininess === 'number') {
-        mat.shininess = Math.min(mat.shininess, 18);
+        const metal = /金属|装甲|颈饰品|环饰/.test(mat.name);
+        mat.shininess = metal ? 32 : Math.min(mat.shininess, 18);
+        if ('specular' in mat && mat.specular instanceof THREE.Color) {
+          if (metal) mat.specular.setRGB(.065, .072, .085);
+          else if (/face|肌肤/i.test(mat.name)) mat.specular.setScalar(0);
+        }
       }
       mat.needsUpdate = true;
     }
@@ -182,6 +237,7 @@ class PmxRig {
     // Measure arm rigs & cape drape bones from clean PMX rest pose before applying standing pose
     mesh.updateMatrixWorld(true);
     this.initArmRigs();
+    this.dress = measureDress(mesh, this.boneMap.get('下半身'), this.leftArmRig);
 
     this.sleeves = SleeveClothSolver.collect(mesh, this.boneMap);
     this.applyRelaxedStandingPose();
@@ -307,10 +363,11 @@ class PmxRig {
       const filtered: Record<string, number> = {};
       for (const [mName, weight] of Object.entries(rawPreset)) {
         if (!has(mName)) continue;
-        // Avoid double-stacking 笑い目 and (*´∀｀*) if a model somehow has both
-        if (mName === '(*´∀｀*)' && has('笑い目')) continue;
         filtered[mName] = weight;
       }
+      // Only blend one eye accent into the base closure, even on hybrid rigs.
+      if (filtered.笑い目) delete filtered['(*´∀｀*)'];
+      if (filtered['(*´∀｀*)']) filtered.笑い = .84;
       next[exprId] = filtered;
     }
 
@@ -435,6 +492,13 @@ export class PmxPetViewer extends PmxRig {
   private gazeY = 0;
   private eyeX = 0;
   private eyeY = 0;
+  private headHorizontal = new Pursuit(4.6);
+  private headVertical = new Pursuit(4.6);
+  private eyeHorizontal = new Pursuit(8.5);
+  private eyeVertical = new Pursuit(8.5);
+  private nextGlanceIn = .9;
+  private glanceX = 0;
+  private glanceY = 0;
 
   // Autonomous behavior state machine
   private autoBehavior = true;
@@ -454,11 +518,37 @@ export class PmxPetViewer extends PmxRig {
   // Blinking
   private nextBlinkIn = 2.4;
   private blinkElapsed = -1;
-  private readonly blinkDuration = 0.26;
+  private secondBlink = false;
+
+  private updateBlink(dt: number, blocked: boolean): number {
+    if (blocked) {
+      this.blinkElapsed = -1;
+      this.secondBlink = false;
+      this.nextBlinkIn = Math.max(this.nextBlinkIn, .55);
+      return 0;
+    }
+    if (this.blinkElapsed < 0) {
+      this.nextBlinkIn -= dt;
+      if (this.nextBlinkIn > 0) return 0;
+      this.blinkElapsed = -this.nextBlinkIn;
+    } else {
+      this.blinkElapsed += dt;
+    }
+    const time = this.blinkElapsed;
+    const weight = this.secondBlink ? .84 : 1;
+    if (time < .072) return weight * (time / .072) ** 1.6;
+    if (time < .09) return weight;
+    if (time < .255) return weight * ((.255 - time) / .165) ** 2.2;
+    this.secondBlink = !this.secondBlink && Math.random() < .16;
+    this.nextBlinkIn = (this.secondBlink ? .19 : 2 + Math.random() * 3.5) - (time - .255);
+    this.blinkElapsed = -1;
+    return 0;
+  }
 
   // Expression blending
   private currentExpression: ExpressionId = 'normal';
   private morphWeights = new Map<string, number>();
+  private morphSprings = new Map<string, Pursuit>();
 
   // Lip-sync
   private lipSync: LipSyncFrame = { level: 0, low: 0, mid: 0, high: 0 };
@@ -497,15 +587,15 @@ export class PmxPetViewer extends PmxRig {
     this.camera.position.copy(this.cameraTargetPos);
     this.camera.lookAt(this.currentLook);
 
-    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8d8ee, 1.35);
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8d8ee, LIGHT.fill);
     this.hemiLight.position.set(0, 25, 0);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfffaf4, 0.95);
+    this.keyLight = new THREE.DirectionalLight(0xfffaf4, LIGHT.key);
     this.keyLight.position.set(8, 18, 16);
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xdce8ff, 0.45);
+    this.rimLight = new THREE.DirectionalLight(0xdce8ff, LIGHT.rim);
     this.rimLight.position.set(-10, 14, -12);
     this.scene.add(this.rimLight);
 
@@ -562,6 +652,7 @@ export class PmxPetViewer extends PmxRig {
     this.stopVmd();
     this.vmdClipCache.clear();
     this.morphWeights.clear();
+    this.morphSprings.clear();
     const old = this.resources;
     Object.assign(this,next);
     this.modelGroup.add(this.mesh!);
@@ -704,6 +795,35 @@ export class PmxPetViewer extends PmxRig {
           sPos.z + target.tz * armLen
         );
 
+    const dress = this.dress;
+    let lift = 0;
+    if (dress && !overrideWorldTarget && target.ty < -.3) {
+      // Sample below the wrist to include curled fingertips. Work relative to
+      // the moving pelvis so a weight shift cannot pull one side into the hem.
+      const {hip, rows, step, top} = dress;
+      const origin = hip.getWorldPosition(this.vectors[18]);
+      const side = rig.side;
+      const depth = THREE.MathUtils.clamp((top + origin.y - targetWorld.y + armLen * .18) / step, 0, rows.length - 1.001);
+      const i = Math.floor(depth);
+      const width = THREE.MathUtils.lerp(rows[i].x, rows[i+1].x, depth-i);
+      const front = THREE.MathUtils.lerp(rows[i].z, rows[i+1].z, depth-i);
+      // As the hands come together, route them around the front instead.
+      const clasp = (1 - THREE.MathUtils.smoothstep(side * target.tx, -.1, .12))
+        * THREE.MathUtils.smoothstep(-target.ty, .3, .45);
+      const low = THREE.MathUtils.smoothstep(-target.ty, .32, .65);
+      const reach = (targetWorld.x-origin.x)*side;
+      // Smooth positive part avoids a kink as the palm enters the margin.
+      const deficit = width + armLen * .067 - reach;
+      const extra = .5 * (deficit + Math.hypot(deficit, armLen * .034)) * low * (1-clasp);
+      lift = extra/armLen;
+      targetWorld.x += side * extra;
+      targetWorld.z += extra*.36 + clasp * Math.max(0, origin.z + front + armLen*.18 - targetWorld.z);
+      const horizontal = (targetWorld.x-sPos.x)**2 + (targetWorld.z-sPos.z)**2;
+      // Preserve a soft elbow bend even at maximum walking reach.
+      const floor = sPos.y - Math.sqrt(Math.max(0, (.965*armLen)**2-horizontal));
+      targetWorld.y += extra * .24;
+      targetWorld.y += Math.max(0, floor-targetWorld.y) * THREE.MathUtils.smoothstep(lift, 0, .04);
+    }
     const dVec = this.vectors[6].copy(targetWorld).sub(sPos);
     const minDist = Math.abs(L1 - L2) + 0.08 * armLen;
     const maxDist = armLen * 0.985;
@@ -715,7 +835,7 @@ export class PmxPetViewer extends PmxRig {
     const cosAngle1 = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
     const sinAngle1 = Math.sqrt(Math.max(0, 1 - cosAngle1 * cosAngle1));
 
-    const poleWorld = this.vectors[4].set(target.px, target.py, target.pz);
+    const poleWorld = this.vectors[4].set(target.px-rig.side*lift*.35, target.py, target.pz);
     if (poleWorld.lengthSq() < 1e-5) poleWorld.set(rig.side * 0.35, -0.35, -0.87);
     poleWorld.normalize();
 
@@ -758,7 +878,7 @@ export class PmxPetViewer extends PmxRig {
     rig.elbow.quaternion.setFromUnitVectors(rig.fDirRest, fLocal).normalize();
 
     // 3. Wrist subtle orientation
-    rig.wrist.rotation.set(target.wx, target.wy, target.wz);
+    rig.wrist.rotation.set(target.wx, target.wy, target.wz-rig.side*lift*.45);
   }
 
   public setViewMode(mode: ViewMode): void {
@@ -777,7 +897,8 @@ export class PmxPetViewer extends PmxRig {
     if (!this.measurePose) return;
     // Both procedural IK and VMD poses must settle before the skinned envelope is measured.
     const lift = this.sleeves.length ? THREE.MathUtils.smoothstep(this.smoothLeftArm.ty,-.92,-.67) : 0;
-    this.hair?.update(dt, this.elapsed, lift);
+    const t = this.elapsed;
+    this.hair?.update(dt, t, lift);
     for (const sleeve of this.sleeves) sleeve.update(dt, this.elapsed, this.musicBeat, motionEnergy);
     const bounds = this.frameBounds.copy(this.restBounds).union(this.measurePose());
     for (let i=0;i<this.hitCorners.length;i++) {
@@ -822,9 +943,9 @@ export class PmxPetViewer extends PmxRig {
     const w = THREE.MathUtils.clamp(cfg.warmth ?? 0, -1, 1);
     const r = THREE.MathUtils.clamp(cfg.rim ?? 1.0, 0, 2.2);
 
-    this.hemiLight.intensity = 1.35 * b;
-    this.keyLight.intensity = 0.95 * b;
-    this.rimLight.intensity = 0.45 * b * r;
+    this.hemiLight.intensity = LIGHT.fill * b;
+    this.keyLight.intensity = LIGHT.key * b;
+    this.rimLight.intensity = LIGHT.rim * b * r;
 
     // Warmth shifts key light between cool sky tint (-1) and warm sunset tint (+1)
     const keyColor = new THREE.Color(0xfffaf4);
@@ -1003,13 +1124,21 @@ export class PmxPetViewer extends PmxRig {
       const targetGX = this.autoBehavior && mouseIdleSec > 3.5 ? this.autoGazeX : this.mouseGazeX;
       const targetGY = this.autoBehavior && mouseIdleSec > 3.5 ? this.autoGazeY : this.mouseGazeY;
 
-      const gazeLerp = 1 - Math.exp(-dt * 1.9);
-      const eyeLerp = 1 - Math.exp(-dt * 3.4);
-      this.eyeX += (targetGX - this.eyeX) * eyeLerp;
-      this.eyeY += (targetGY - this.eyeY) * eyeLerp;
-      this.gazeX += (targetGX - this.gazeX) * gazeLerp;
-      this.gazeY += (targetGY - this.gazeY) * gazeLerp;
+      this.gazeX = this.headHorizontal.step(this.gazeX, targetGX, dt);
+      this.gazeY = this.headVertical.step(this.gazeY, targetGY, dt);
+      this.eyeX = this.eyeHorizontal.step(this.eyeX, targetGX, dt);
+      this.eyeY = this.eyeVertical.step(this.eyeY, targetGY, dt);
 
+      if (mouseIdleSec < .35 || !this.autoBehavior || this.activeMotion !== 'none') {
+        this.glanceX = this.glanceY = 0;
+        this.nextGlanceIn = .9;
+      } else if ((this.nextGlanceIn -= dt) <= 0) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = .008 + Math.random() * .007;
+        this.glanceX = Math.cos(angle) * radius;
+        this.glanceY = Math.sin(angle) * radius;
+        this.nextGlanceIn = .9 + Math.random() * 1.7;
+      }
 
       // 2. Autonomous stance cycling & random action scheduling
       if (this.autoBehavior && this.lipSync.level < 0.05) {
@@ -1062,7 +1191,11 @@ export class PmxPetViewer extends PmxRig {
       };
 
       // 3. Base organic breathing (dual-frequency), stance & gaze
-      const breath = Math.sin(t * 1.55) * 0.7 + Math.sin(t * 0.83 + 0.6) * 0.3;
+      const breathe = (lag: number) => Math.sin(t * 1.48 - lag) * .72 + Math.sin(t * .79 + .6 - lag) * .28;
+      const breath = breathe(0);
+      const breathChest = breathe(.30);
+      const breathShoulder = breathe(.55);
+      const hand = breathe(.82);
       const sway = Math.sin(t * 0.52) * 0.65 + Math.sin(t * 0.89 + 1.4) * 0.35;
       const swaySlow = Math.sin(t * 0.29 + 0.7);
       const speak = this.lipSync.level;
@@ -1136,13 +1269,19 @@ export class PmxPetViewer extends PmxRig {
       }
 
       addTarget('上半身', breath * 0.018, sway * 0.03, swaySlow * 0.02);
-      addTarget('上半身2', breath * 0.022, this.gazeX * 0.018 + sway * 0.018, sway * 0.014);
-      addTarget('首', -this.gazeY * 0.024, this.gazeX * 0.040, swaySlow * 0.025);
-      addTarget('頭', -this.gazeY * 0.046, this.gazeX * 0.070, -this.gazeX * 0.014 + sway * 0.028);
-      addTarget('両目', -this.eyeY * 0.055, this.eyeX * 0.085, 0);
-
-      addTarget('左肩', 0, 0, breath * 0.018);
-      addTarget('右肩', 0, 0, -breath * 0.018);
+      addTarget('上半身2', breathChest * .022, sway * .018, sway * .014);
+      addTarget('首', 0, 0, swaySlow * .025);
+      addTarget('頭', -breathChest * .012, 0, sway * .028);
+      addTarget('両目', this.glanceY, this.glanceX, 0);
+      addTarget('左肩', 0, 0, breathShoulder * .018);
+      addTarget('右肩', 0, 0, -breathShoulder * .018);
+      leftArmTarget.wx = rightArmTarget.wx = hand * .024;
+      leftArmTarget.wz = hand * .018;
+      rightArmTarget.wz = -hand * .018;
+      for (const finger of ['人指', '中指', '薬指', '小指']) {
+        addTarget('左' + finger + '２', 0, 0, -hand * .016);
+        addTarget('右' + finger + '２', 0, 0, hand * .016);
+      }
 
       // Visible, musical PC audio groove (attenuated to 10% while Aemeath herself is speaking)
       if (this.musicEnergy > 0.04 || this.musicBeat > 0.04) {
@@ -1191,6 +1330,7 @@ export class PmxPetViewer extends PmxRig {
       // 5. Anatomically exact motions powered by 2-bone analytical arm IK
       let yawnMouth = 0;
       let yawnBlink = 0;
+      let stride = 0;
 
       const lerpArm = (dst: ArmPoseTarget, src: ArmPoseTarget, alpha: number) => {
         dst.tx += (src.tx - dst.tx) * alpha;
@@ -1209,11 +1349,14 @@ export class PmxPetViewer extends PmxRig {
         const p = THREE.MathUtils.clamp(this.motionElapsed / this.motionDuration, 0, 1);
         const env = smoothEnvelope(p, 0.22, 0.28);
         motionEnergy = env;
+        const prepare = smoothEnvelope(p / .21, .5, .5);
+        centerDy -= .036 * prepare;
+        addTarget('上半身', -.012 * prepare, 0, 0);
 
         if (this.activeMotion === 'wave') {
           const waveOsc = Math.sin(p * Math.PI * 5.0);
           addTarget('上半身2', -0.02 * env, -0.06 * env, 0.035 * env);
-          addTarget('頭', -0.02 * env, -0.04 * env, 0.09 * env + waveOsc * 0.02 * env);
+          addTarget('頭', -0.02 * env, -0.04 * env, 0.06 * env + waveOsc * 0.02 * env);
           addTarget('右肩', 0, 0, -0.1 * env);
           // Right hand raised cleanly beside ear/cheek, palm facing forward, waving left-right
           lerpArm(
@@ -1228,18 +1371,18 @@ export class PmxPetViewer extends PmxRig {
               twist: 0.15,
               wx: 0,
               wy: waveOsc * 0.16,
-              wz: waveOsc * 0.14
+              wz: Math.sin(p * Math.PI * 5 - .32) * .14
             },
             env
           );
         } else if (this.activeMotion === 'nod') {
-          const beat = Math.sin(p * Math.PI * 2) * (1 - p * 0.35);
+          const beat = Math.sin(p * Math.PI * 2) * (1 - p * 0.35) * env;
           addTarget('頭', beat * 0.2, 0, 0);
           addTarget('首', beat * 0.08, 0, 0);
           addTarget('上半身2', beat * 0.03, 0, 0);
         } else if (this.activeMotion === 'tilt') {
-          addTarget('頭', 0.03 * env, 0.05 * env, 0.22 * env);
-          addTarget('首', 0.02 * env, 0.03 * env, 0.09 * env);
+          addTarget('頭', 0.03 * env, 0.05 * env, 0.095 * env);
+          addTarget('首', 0.02 * env, 0.03 * env, 0.04 * env);
           addTarget('上半身2', 0, 0.04 * env, 0.04 * env);
         } else if (this.activeMotion === 'happy') {
           // Symmetric cheerful double-hand cheer near cheek/shoulder height with happy bounce!
@@ -1288,12 +1431,12 @@ export class PmxPetViewer extends PmxRig {
           // Hands brought gently together in front of chest/tummy
           lerpArm(
             leftArmTarget,
-            { tx: 0.06 + fidget, ty: -0.48, tz: 0.42, px: 0.55, py: -0.65, pz: -0.52, twist: 0, wx: 0, wy: 0, wz: 0 },
+            { tx: -0.13 + fidget, ty: -0.45, tz: 0.55, px: 0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0, wy: 0, wz: 0 },
             env
           );
           lerpArm(
             rightArmTarget,
-            { tx: -0.06 + fidget, ty: -0.48, tz: 0.42, px: -0.55, py: -0.65, pz: -0.52, twist: 0, wx: 0, wy: 0, wz: 0 },
+            { tx: 0.13 + fidget, ty: -0.45, tz: 0.55, px: -0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0, wy: 0, wz: 0 },
             env
           );
         } else if (this.activeMotion === 'stretch') {
@@ -1305,12 +1448,12 @@ export class PmxPetViewer extends PmxRig {
           addTarget('右肩', 0, 0, -0.16 * env);
           lerpArm(
             leftArmTarget,
-            { tx: 0.26, ty: 0.84, tz: 0.16, px: 0.62, py: -0.25, pz: 0.35, twist: -0.25, wx: 0, wy: 0, wz: 0.1 },
+            { tx: 0.26, ty: 0.84, tz: 0.28, px: 0.62, py: -0.25, pz: 0.55, twist: -0.25, wx: 0, wy: 0, wz: 0.1 },
             env
           );
           lerpArm(
             rightArmTarget,
-            { tx: -0.26, ty: 0.84, tz: 0.16, px: -0.62, py: -0.25, pz: 0.35, twist: 0.25, wx: 0, wy: 0, wz: -0.1 },
+            { tx: -0.26, ty: 0.84, tz: 0.28, px: -0.62, py: -0.25, pz: 0.55, twist: 0.25, wx: 0, wy: 0, wz: -0.1 },
             env
           );
         } else if (this.activeMotion === 'yawn') {
@@ -1377,17 +1520,17 @@ export class PmxPetViewer extends PmxRig {
           centerDy -= 0.08 * env;
           addTarget('上半身', 0.04 * env, 0, nuzzle * 0.03 * env);
           addTarget('上半身2', 0.03 * env, nuzzle * 0.04 * env, nuzzle * 0.025 * env);
-          addTarget('首', 0.06 * env, nuzzle * 0.05 * env, nuzzle * 0.06 * env);
-          addTarget('頭', 0.11 * env, nuzzle * 0.08 * env, 0.1 * env + nuzzle * 0.11 * env);
+          addTarget('首', 0.06 * env, nuzzle * 0.05 * env, nuzzle * 0.03 * env);
+          addTarget('頭', 0.07 * env, nuzzle * 0.06 * env, 0.045 * env + nuzzle * 0.05 * env);
           addTarget('左肩', 0, 0, 0.05 * env);
           addTarget('右肩', 0, 0, -0.05 * env);
         } else if (this.activeMotion === 'farewell') {
           // Cheerful goodbye wave + gentle bow before leaving
           const waveOsc = Math.sin(p * Math.PI * 6.0);
-          const leavePhase = p > 0.72 ? (p - 0.72) / 0.28 : 0;
+          const leavePhase = smoothEnvelope((p - .65) / .35, .52, .48);
           centerDy -= leavePhase * 0.85;
           addTarget('上半身', leavePhase * 0.12, -0.06 * env, 0.035 * env);
-          addTarget('頭', leavePhase * 0.14 - 0.02 * env, -0.04 * env, 0.09 * env + waveOsc * 0.02 * env);
+          addTarget('頭', leavePhase * 0.085 - 0.02 * env, -0.04 * env, 0.06 * env + waveOsc * 0.02 * env);
           addTarget('右肩', 0, 0, -0.1 * env);
           lerpArm(
             rightArmTarget,
@@ -1401,14 +1544,15 @@ export class PmxPetViewer extends PmxRig {
               twist: 0.15,
               wx: 0,
               wy: waveOsc * 0.18,
-              wz: waveOsc * 0.16
+              wz: Math.sin(p * Math.PI * 6 - .32) * .16
             },
             env
           );
         } else if (this.activeMotion === 'walk') {
           // Light stepping bounce & gentle natural arm swing for walking off/onto screen
           const step = Math.sin(p * Math.PI * 4.0);
-          const bounce = Math.abs(step);
+          stride = step * env;
+          const bounce = step * step;
           centerDy += (bounce * 0.26 - 0.1) * env;
           addTarget('上半身', 0.025 * env, step * 0.07 * env, step * 0.035 * env);
           addTarget('頭', -0.02 * env, -step * 0.05 * env, -step * 0.03 * env);
@@ -1441,7 +1585,23 @@ export class PmxPetViewer extends PmxRig {
         cur.x += (tgt[0] - cur.x) * boneLerp;
         cur.y += (tgt[1] - cur.y) * boneLerp;
         cur.z += (tgt[2] - cur.z) * boneLerp;
-        bone.rotation.set(rest.x + cur.x, rest.y + cur.y, rest.z + cur.z);
+        // Apply pursuit after pose filtering to avoid adding another 105 ms of lag.
+        const rot = bone.rotation;
+        rot.set(rest.x + cur.x, rest.y + cur.y, rest.z + cur.z);
+        if (name === '上半身2') rot.y += this.gazeX * 0.036;
+        if (name === '首') {
+          rot.x -= this.gazeY * 0.044;
+          rot.y += this.gazeX * 0.070;
+        }
+        if (name === '頭') {
+          rot.x -= this.gazeY * 0.080;
+          rot.y += this.gazeX * 0.124;
+          rot.z -= this.gazeX * 0.022;
+        }
+        if (name === '両目') {
+          rot.x -= this.eyeY * 0.080;
+          rot.y += this.eyeX * 0.125;
+        }
       }
 
       // 5.5. Smoothly solve Left & Right 2-bone analytical arm IK
@@ -1458,10 +1618,8 @@ export class PmxPetViewer extends PmxRig {
           const armLen = this.rightArmRig.upperLen + this.rightArmRig.lowerLen;
           // Place wrist just below & in front of mouth so fingertips gently cover her yawn
           const mouthWristTarget = this.vectors[19].set(
-            headPos.x - 0.05 * armLen,
-            headPos.y - 0.02 * armLen,
-            headPos.z + 0.28 * armLen
-          );
+            -.05 * armLen, -.02 * armLen, .28 * armLen
+          ).applyQuaternion(headBone.getWorldQuaternion(this.quats[0])).add(headPos);
           const curRightWorld = this.vectors[20].set(
             sPos.x + this.smoothRightArm.tx * armLen,
             sPos.y + this.smoothRightArm.ty * armLen,
@@ -1475,42 +1633,37 @@ export class PmxPetViewer extends PmxRig {
       this.solveArmIK(this.rightArmRig, this.smoothRightArm, rightWorldOverride);
 
       // 6.5. Solve Foot IK + PMX Grant bones every frame so legs & forearm twists deform naturally!
-      this.solveIkAndGrants();
+      this.solveIkAndGrants(stride);
 
       // 7. Blinking + expression + lip-sync
       const effectiveExpr = this.currentExpression !== 'normal' ? this.currentExpression : this.tempExpression || 'normal';
       const eyesAlreadyClosed = EYE_CLOSED_EXPRESSIONS.has(effectiveExpr);
-      let blinkVal = eyesAlreadyClosed ? 0 : yawnBlink;
-      if (!eyesAlreadyClosed && yawnBlink < 0.2) {
-        if (this.blinkElapsed >= 0) {
-          this.blinkElapsed += dt;
-          if (this.blinkElapsed >= this.blinkDuration) {
-            this.blinkElapsed = -1;
-            this.nextBlinkIn = 2.0 + Math.random() * 3.5;
-          } else {
-            const p = this.blinkElapsed / this.blinkDuration;
-            blinkVal = p < 0.45 ? p / 0.45 : Math.max(0, 1 - (p - 0.45) / 0.55);
-          }
-        } else {
-          this.nextBlinkIn -= dt;
-          if (this.nextBlinkIn <= 0) {
-            this.blinkElapsed = 0;
-          }
-        }
-      }
+      const closure = Math.max(this.morphWeights.get('笑い') ?? 0, this.morphWeights.get('ウィンク') ?? 0);
+      const blink = this.updateBlink(dt, eyesAlreadyClosed || closure > .01 || yawnBlink > .2);
+      const blinkVal = eyesAlreadyClosed ? 0 : Math.max(blink, yawnBlink * (1 - closure));
 
       const targetPreset = this.activeExprPresets[effectiveExpr] || {};
-      const morphLerp = 1 - Math.exp(-dt * 10);
       for (let i = 0; i < this.activeManagedMorphs.length; i++) {
         const name = this.activeManagedMorphs[i];
         const cur = this.morphWeights.get(name) ?? 0;
         let target = targetPreset[name] ?? 0;
         if (name === 'まばたき') {
-          target = Math.max(target, blinkVal);
+          target = blinkVal;
+        } else if (name === '照れ' && (this.activeMotion === 'shy' || this.activeMotion === 'pet')) {
+          target = Math.max(target, motionEnergy * (this.activeMotion === 'shy' ? .45 : .24));
         } else if (name === '口角上げ' && speak > 0.04) {
           target = Math.min(target, 0.3);
         }
-        const next = cur + (target - cur) * morphLerp;
+        // The blink already has its own easing. Filtering it would prevent full closure.
+        let next = target;
+        if (name !== 'まばたき') {
+          let spring = this.morphSprings.get(name);
+          if (!spring) {
+            spring = new Pursuit(21);
+            this.morphSprings.set(name, spring);
+          }
+          next = spring.step(cur, target, dt);
+        }
         this.morphWeights.set(name, next);
         this.applyMorph(name, next);
       }
@@ -1522,7 +1675,7 @@ export class PmxPetViewer extends PmxRig {
     this.draw();
   };
 
-  private solveIkAndGrants(): void {
+  private solveIkAndGrants(stride: number): void {
     if (!this.mesh || !this.mesh.skeleton) return;
 
     // Reset IK-controlled leg bones before solving so CCDIKSolver bends knees cleanly without drift
@@ -1536,12 +1689,12 @@ export class PmxPetViewer extends PmxRig {
     const leftIk = this.boneMap.get('左足ＩＫ');
     const leftIkRest = this.restPos.get('左足ＩＫ');
     if (leftIk && leftIkRest) {
-      leftIk.position.set(leftIkRest.x - 0.32, leftIkRest.y, leftIkRest.z + 0.52);
+      leftIk.position.set(leftIkRest.x - 0.32, leftIkRest.y + .24 * Math.max(0, stride) ** 2, leftIkRest.z + 0.52);
     }
     const rightIk = this.boneMap.get('右足ＩＫ');
     const rightIkRest = this.restPos.get('右足ＩＫ');
     if (rightIk && rightIkRest) {
-      rightIk.position.set(rightIkRest.x + 0.24, rightIkRest.y, rightIkRest.z - 0.32);
+      rightIk.position.set(rightIkRest.x + 0.24, rightIkRest.y + .24 * Math.max(0, -stride) ** 2, rightIkRest.z - 0.32);
     }
 
     if (this.ikSolver) {

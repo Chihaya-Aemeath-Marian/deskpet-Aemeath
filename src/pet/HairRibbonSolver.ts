@@ -1,10 +1,15 @@
+import { SkirtCoattailSolver } from './SkirtCoattailSolver';
 import { Bone, Line3, MathUtils, Quaternion, SkinnedMesh, Vector3 } from 'three';
 
 type Zone = 'bang' | 'side' | 'ponytail' | 'ribbon';
 const down = new Vector3(0,-1,0);
 const soft = /髪|发|呆毛|アホ毛|辫子|马尾|hair|bang|缎带|リボン/i;
 
+const accessory = /^[左右](?:小?飘带|蝴蝶结|穗)/;
+
 class Link {
+  wind = 0;
+  front = false;
   readonly rest = new Quaternion();
   readonly inverseMount = new Quaternion();
   readonly origin = new Vector3();
@@ -37,6 +42,7 @@ class Link {
 }
 
 export class HairRibbonSolver {
+  readonly cloth: SkirtCoattailSolver;
   readonly links: Link[] = [];
   readonly capsules: {a: Bone, b: Bone, axis: Line3, radius: number, head: boolean}[] = [];
   private readonly parentQ = new Quaternion();
@@ -54,6 +60,7 @@ export class HairRibbonSolver {
 
   constructor(private readonly mesh: SkinnedMesh, map: Map<string,Bone>) {
     mesh.updateMatrixWorld(true);
+    this.cloth = new SkirtCoattailSolver(map);
     const add = (from: string, to: string, radius: number, head = false) => {
       const a = map.get(from), b = map.get(to);
       if (a && b) this.capsules.push({a,b,radius,head,axis:new Line3()});
@@ -69,10 +76,10 @@ export class HairRibbonSolver {
     const byBone = new Map<Bone, Link>();
     mesh.traverse(obj => {
       const bone = obj as Bone;
-      if (!bone.isBone || /^Bone_Piao|^[左右]袖子_/i.test(bone.name) || !soft.test(bone.name)) return;
+      if (!bone.isBone || /^Bone_Piao|^[左右]袖子_/i.test(bone.name) || !(soft.test(bone.name) || accessory.test(bone.name))) return;
       let head = false;
       for (let p = bone.parent; p; p = p.parent) if (p.name === '頭') head = true;
-      const zone = !head && /缎带|リボン/.test(bone.name) ? 'ribbon' :
+      const zone = accessory.test(bone.name) || (!head && /缎带|リボン/.test(bone.name)) ? 'ribbon' :
         /辫子|後髪|后发|马尾|ponytail/i.test(bone.name) ? 'ponytail' :
         /侧发|横髪/.test(bone.name) ? 'side' : 'bang';
       const link = new Link(bone,byBone.get(bone.parent as Bone),zone);
@@ -89,6 +96,15 @@ export class HairRibbonSolver {
       s.softness = zone === 'bang' ? .2 : MathUtils.smoothstep(depth,1,
         zone === 'ponytail' ? 14 : zone === 'side' ? 10 : 12);
       s.limit = zone === 'bang' ? .035 : .022 + .235*s.softness;
+      if (zone==='ribbon') {
+        const name = s.bone.name;
+        const bow = /蝴蝶结|穗/.test(name);
+        s.front = /蝴蝶结[A-B]|缎带\d/.test(name);
+        s.softness = bow ? .23+.77*MathUtils.smoothstep(depth,1,6) :
+          MathUtils.smoothstep(depth,2,Math.min(12,depth+s.height-1));
+        s.wind = bow ? .065 : s.front ? .22 : /飘带/.test(name) ? .33 : name.startsWith('右') ? .65 : .59;
+        s.limit = .03+.32*s.softness;
+      }
       // The primary child defines the swing. Siblings retain their full bind offsets.
       const child = s.children[0];
       if (child) s.bindAxis.subVectors(child.origin,s.origin);
@@ -124,6 +140,9 @@ export class HairRibbonSolver {
   update(dt: number, time: number, lift = 0) {
     const h = MathUtils.clamp(dt,0,.05)/3;
     this.mesh.updateMatrixWorld(true);
+    this.cloth.update(dt,time);
+    // Slow pressure changes modulate the shorter travelling waves.
+    const pressure = .66-.21*Math.cos(.36*time-1.44);
     this.refresh();
     for (const s of this.links) {
       const {bone,parent,zone,depth,softness:u,length} = s;
@@ -139,11 +158,11 @@ export class HairRibbonSolver {
       if (length<1e-6) continue;
       const ribbon = zone==='ribbon', bang = zone==='bang', braid = zone==='ponytail';
       const inertia = bang ? .015 : ribbon ? .035 : .035+.105*u;
-      const omega = bang ? 32 : 23-14*u;
+      const omega = bang ? 32 : ribbon ? 18-10.5*u : 23-14*u;
       const damping = Math.exp(-1.55*omega*h);
-      const phase = time*(ribbon ? 1.26 : 1.66)-depth*.49+s.phase;
+      const phase = time*(ribbon ? 1.26 : 1.66)-depth*(ribbon ? .39 : .49)+s.phase;
       const gust = Math.sin(phase)+.27*Math.sin(time*2.13-depth*.43+s.phase);
-      const amplitude = bang ? .013 : u*(ribbon ? .34 : braid ? .135 : .18);
+      const amplitude = bang ? .013 : u*(ribbon ? s.wind*pressure : braid ? .135 : .18);
       // Use the unsimulated root frame for shape memory, so curvature does not
       // accumulate down a long chain. Actual origins follow the simulated hub.
       // Keep the rear fan behind the fixed cuff, including during arm descent.
@@ -152,6 +171,10 @@ export class HairRibbonSolver {
       this.desired.copy(s.bindAxis).applyQuaternion(this.rotation);
       this.desired.x += amplitude*gust;
       this.desired.z += amplitude*.53*Math.cos(phase*.91+s.phase*.09);
+      if (ribbon) {
+        this.desired.z += (s.front ? 1 : -1)*amplitude*.34;
+        this.desired.y += amplitude*.24*Math.sin(phase+.8);
+      }
       // Guide the shoulder-length section forward, leaving roots and ends free.
       if (zone==='side') this.desired.z += .2*MathUtils.smoothstep(depth,1,5)*(1-MathUtils.smoothstep(depth,6,10));
       if (braid) this.desired.applyAxisAngle(xAxis,sweep);

@@ -66,7 +66,28 @@ test('frustum contains asymmetric and deep bounding boxes in both views', () => 
   }
 });
 
-const root = path.resolve(__dirname,'../models');
+test('blink closes in 72 ms, holds for 18 ms and reopens over 165 ms', t => {
+  const viewer = new PmxPetViewer({getBoundingClientRect:()=>({left:0,top:0,width:420,height:620})});
+  t.after(()=>viewer.dispose());
+  t.mock.method(Math, 'random', ()=>.1);
+  viewer.nextBlinkIn = 0;
+  const curve = Array.from({length:256}, (_,ms)=>viewer.updateBlink(ms ? .001 : 0,false));
+  assert.ok(curve.every(weight=>weight>=0 && weight<=1));
+  assert.equal(curve.findIndex(weight=>weight===1),72);
+  assert.ok(curve.slice(72,90).every(weight=>weight===1));
+  assert.ok(curve[254]>0 && curve[255]===0);
+  assert.ok(curve[36]<.5 && curve[172]<.25);
+  assert.ok(curve.slice(1).every((v,i)=>i<72 ? v>=curve[i] : v<=curve[i]));
+  assert.ok(Math.abs(viewer.nextBlinkIn-.19)<1e-6);
+  assert.ok(viewer.updateBlink(.19,false)<1e-6);
+  assert.equal(viewer.updateBlink(.08,false),.84);
+  viewer.updateBlink(.18,false);
+  assert.ok(viewer.nextBlinkIn>2);
+  assert.equal(viewer.updateBlink(.02,true),0);
+});
+
+const motions = ['wave','stretch','happy','nod','tilt','shy','yawn','lookAround','swayDance','pet','farewell','walk'];
+const root = process.env.PMX_MODEL_ROOT || path.resolve(__dirname,'../models');
 const paths = fs.existsSync(root) ? fs.readdirSync(root,{recursive:true}).filter(p => /\.pmx$/i.test(p)) : [];
 test('local PMX outfit swap and animated framing', {skip: !paths.length}, async () => {
   const viewer = new PmxPetViewer({getBoundingClientRect(){
@@ -121,6 +142,23 @@ test('local PMX outfit swap and animated framing', {skip: !paths.length}, async 
       }
       console.log(mode, 'camera Z', viewer.camera.position.z.toFixed(2));
     }
+    const trim = viewer.mesh.skeleton.bones.filter(b=>/^Bone_Piao/i.test(b.name));
+    const expressions = Object.keys(viewer.activeExprPresets);
+    for (const [index,motion] of motions.entries()) {
+      viewer.playMotion(motion);
+      const expression = expressions[index % expressions.length];
+      viewer.setExpression(expression);
+      for (let i=0;i<Math.ceil(viewer.motionDuration/.05)+4;i++) {
+        callbacks.clear();
+        viewer.animate();
+        assert.ok(viewer.mesh.skeleton.bones.every(b=>Number.isFinite(b.quaternion.lengthSq()+b.position.lengthSq())));
+        assert.ok(viewer.mesh.morphTargetInfluences.every(v=>Number.isFinite(v) && v>=0 && v<=1));
+        for (const b of trim) assert.ok(b.quaternion.equals(viewer.restQuat.get(b.name)));
+        if (['smile','happy','wink'].includes(expression)) assert.equal(viewer.morphWeights.get('まばたき'),0);
+      }
+      assert.equal(viewer.activeMotion,'none');
+    }
+    viewer.setExpression('normal');
   }
   viewer.dispose();
 });
@@ -369,9 +407,10 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
   viewer.elapsed = sweepStart;
   for (const x of [0,420]) for (const y of [0,620]) checkSweep(x,y);
   viewer.clock.getDelta = () => .05;
+  let cornerGap = Infinity;
   for (const x of [0,420]) for (const y of [0,620]) {
     viewer.setPointer(x,y);
-    for (const motion of ['idle','wave','stretch','happy','music']) {
+    for (const motion of ['idle',...motions,'music']) {
       if(motion!=='idle' && motion!=='music') viewer.playMotion(motion);
       for(let i=0;i<90;i++) {
         if(motion==='music') viewer.setMusicReaction((1+Math.sin(i*.7))/2,.9,Math.cos(i*.5));
@@ -385,6 +424,7 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
             for(const c of colliders) {
               c.axis.closestPointToPoint(point,true,near);
               const gap=point.distanceTo(near)-solver.radiusAt(c,k);
+              cornerGap = Math.min(cornerGap,gap);
               if(!(gap>0)) assert.fail(`${k} ${motion} ${x},${y} frame ${i} vs ${c.b.name}: ${gap}`);
             }
           }
@@ -394,7 +434,7 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
     }
   }
   assert.ok(minimumClearance>0);
-  console.log({minimumClearance});
+  console.log({minimumClearance,cornerGap});
   viewer.setPointer(210,310);
   for(let i=0;i<90;i++) { callbacks.clear(); viewer.animate(); }
   const hair = viewer.hair;
@@ -432,7 +472,7 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
   };
   tips.forEach((s,j)=>{
     const travel=spans[j].getSize(near).length();
-    if(j<2) assert.ok(travel>=.5 && travel<=1.25 && near.z>.15);
+    if(j<2) assert.ok(travel>=.5 && travel<=2.60 && near.z>.15);
     else assert.ok(travel>.2);
     assert.ok(range(channels[j])>.15 && range(channels[j+6])>.2,s.bone.name);
     assert.ok(correlation(channels[j],channels[j+6])<-.6,s.bone.name);
@@ -482,12 +522,12 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
   assert.equal(viewer.mouseGazeX,0);
   assert.equal(viewer.mouseGazeY,0);
   for(const sign of [-1,1]) {
-    viewer.setPointer(210+sign*29.4,310+sign*43.4);
+    viewer.setPointer(210+sign*12.6,310+sign*18.6);
     assert.equal(viewer.mouseGazeX,0);
     assert.equal(viewer.mouseGazeY,0);
   }
   viewer.setPointer(315,310);
-  assert.ok(viewer.mouseGazeX>.25 && viewer.mouseGazeX<.4);
+  assert.ok(Math.abs(viewer.mouseGazeX-Math.tanh(((.5-.06)/.94)**1.15*1.15)/Math.tanh(1.15))<1e-12);
   const tick = () => { callbacks.clear(); viewer.animate(); };
   viewer.setPointer(210,310);
   viewer.clock.getDelta = () => .05;
@@ -497,8 +537,33 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
   const first = viewer.gazeX;
   tick();
   console.log({first,after100ms:viewer.gazeX,eyes:viewer.eyeX});
-  assert.ok(first>.08 && first<.1 && viewer.gazeX>.17 && viewer.gazeX<.18);
+  assert.ok(first>0 && 2*first<viewer.gazeX && Math.abs(viewer.gazeX-(1-1.46*Math.exp(-.46)))<.0001);
   assert.ok(viewer.gazeY<.32 && viewer.eyeX>viewer.gazeX && viewer.eyeY>viewer.gazeY);
+  for(let i=0;i<60;i++) {
+    const {gazeX,eyeX}=viewer;
+    tick();
+    assert.ok(gazeX<=viewer.gazeX && viewer.gazeX<=1 && eyeX<=viewer.eyeX && viewer.eyeX<=1);
+  }
+  // Normalize out amplitudes and the relaxed stance offset.
+  const lower = viewer.smoothOffsets.get('上半身');
+  const chest = viewer.smoothOffsets.get('上半身2');
+  let phaseDifference = 0;
+  for(let i=0;i<100;i++) {
+    tick();
+    phaseDifference = Math.max(phaseDifference, Math.abs((lower.x-.01)/.018-chest.x/.022));
+  }
+  console.log({phaseDifference});
+  assert.ok(phaseDifference>.18 && phaseDifference<.31);
+  viewer.setAutoBehavior(true);
+  viewer.lastMouseTime = performance.now()-1000;
+  viewer.nextGlanceIn = 0;
+  tick();
+  const radius = Math.hypot(viewer.glanceX,viewer.glanceY);
+  assert.ok(radius>=.008 && radius<=.015 && viewer.nextGlanceIn>=.9 && viewer.nextGlanceIn<=2.6);
+  viewer.setPointer(210,310);
+  tick();
+  assert.equal(Math.hypot(viewer.glanceX,viewer.glanceY),0);
+  viewer.setAutoBehavior(false);
   const pose = (x,y) => {
     viewer.setPointer(x,y);
     // Sample both directions with identical breathing and idle stance.
@@ -509,7 +574,97 @@ test('combat PMX rigid trim, sleeve curvature, clearance and projection', { skip
   const right = pose(420,0), left = pose(0,620);
   const yaw = (right[0]-left[0])/2, pitch = (left[1]-right[1])/2;
   console.log({yaw,pitch});
-  assert.ok(yaw>.124 && yaw<.13 && pitch>.067 && pitch<.071);
+  assert.ok(yaw*180/Math.PI>=12 && yaw*180/Math.PI<=14.5 && pitch*180/Math.PI>=6.2 && pitch*180/Math.PI<=8);
   for (const b of trim) assert.ok(b.quaternion.equals(viewer.restQuat.get(b.name)));
   viewer.dispose();
+});
+test('live skirt clears both forearms, wrists, fingers and hand skin', {skip: !paths.length}, async t => {
+  const viewer = new PmxPetViewer({getBoundingClientRect:()=>({left:0,top:0,width:420,height:620})});
+  t.after(()=>viewer.dispose());
+  viewer.loader.meshBuilder.materialBuilder.build = () => new THREE.MeshBasicMaterial();
+  viewer.loader.load = (file,done) => {
+    const b = fs.readFileSync(path.join(root,decodeURIComponent(file.split('/local/')[1])));
+    const data = viewer.loader._getParser().parsePmx(b.buffer.slice(b.byteOffset,b.byteOffset+b.length),true);
+    done(viewer.loader.meshBuilder.build(data,''));
+  };
+  viewer.setRendering(true);
+  viewer.setAutoBehavior(false);
+  viewer.clock.getDelta = () => .05;
+  const normals = Array.from({length:32},(_,i)=>[Math.cos(i*Math.PI/16),Math.sin(i*Math.PI/16)]);
+  for (const file of paths) {
+    await viewer.loadPmx(file);
+    const {mesh,boneMap} = viewer;
+    const {skinIndex,skinWeight} = mesh.geometry.attributes;
+    const dress = [], hands = [];
+    for (let i=0;i<skinIndex.count;i++) {
+      let j=0;
+      for(let k=1;k<4;k++) if(skinWeight.getComponent(i,k)>skinWeight.getComponent(i,j)) j=k;
+      const name = mesh.skeleton.bones[skinIndex.getComponent(i,j)].name;
+      if (/^(上半身|下半身|スカート|腰)/.test(name)) dress.push(i);
+      if (/^[左右](手首|[親人中薬小]指)/.test(name)) hands.push(i);
+    }
+    // Clip skinned triangle edges at each slab boundary, including spans
+    // between sparse PMX edge loops. Support planes enclose the entire slab.
+    const vertices = new Map(dress.map(i=>[i,new THREE.Vector3()]));
+    const indices = mesh.geometry.index.array;
+    const edges = [];
+    for(let i=0;i<indices.length;i+=3) {
+      for(let j=0;j<3;j++) {
+        const a=indices[i+j], b=indices[i+(j+1)%3];
+        if(vertices.has(a) && vertices.has(b)) edges.push([vertices.get(a),vertices.get(b)]);
+      }
+    }
+    const fingers = mesh.skeleton.bones.filter(b=>/^[左右][親人中薬小]指/.test(b.name));
+    assert.ok(fingers.length>=30 && hands.length && dress.length && viewer.hair);
+    const p = new THREE.Vector3();
+    const pos = name=>boneMap.get(name).getWorldPosition(new THREE.Vector3());
+    const stances=['relaxedL','relaxedR','attentive','gentleSway'];
+    for (const action of [...stances,'shy','swayDance','walk','music']) {
+      if (stances.includes(action)) viewer.idleStance=action;
+      else if (action!=='music') viewer.playMotion(action);
+      let gap=Infinity, angle=0, worst;
+      for (let frame=0;frame<84;frame++) {
+        if(action==='music') viewer.setMusicReaction(.5+.5*Math.sin(frame*.7),1,Math.cos(frame*.5));
+        callbacks.clear();
+        viewer.animate();
+        const top=pos('左腕').y-.8;
+        const rows=Array.from({length:65},()=>new Float64Array(32).fill(-Infinity));
+        function include(row,p) {
+          if(!row) return;
+          for(let k=0;k<32;k++) row[k]=Math.max(row[k],p.x*normals[k][0]+p.z*normals[k][1]);
+        }
+        for(const [i,v] of vertices) {
+          mesh.applyBoneTransform(i,v.fromBufferAttribute(mesh.geometry.attributes.position,i)).applyMatrix4(mesh.matrixWorld);
+          include(rows[Math.floor((top-v.y)*10)],v);
+        }
+        for(const [a,b] of edges) {
+          const u=(top-a.y)*10, v=(top-b.y)*10;
+          for(let j=Math.floor(Math.min(u,v))+1;j<=Math.max(u,v);j++) {
+            p.lerpVectors(a,b,(j-u)/(v-u));
+            include(rows[j-1],p);
+            include(rows[j],p);
+          }
+        }
+        function check(p,id) {
+          const row=rows[Math.floor((top-p.y)*10)];
+          assert.ok(Number.isFinite(p.x+p.y+p.z));
+          if(!row) return;
+          let d=-Infinity;
+          for(let k=0;k<32;k++) d=Math.max(d,p.x*normals[k][0]+p.z*normals[k][1]-row[k]);
+          if(d<gap) {gap=d;worst=[id,frame,...p.toArray()];}
+        }
+        for(const side of ['左','右']) {
+          const s=pos(side+'腕'), e=pos(side+'ひじ'), w=pos(side+'手首');
+          for(let k=0;k<=10;k++) check(p.lerpVectors(e,w,k/10),side+k);
+          angle=Math.max(angle,Math.asin(Math.abs(e.x-s.x)/e.distanceTo(s))*180/Math.PI);
+        }
+        for(const b of fingers) check(b.getWorldPosition(p),b.name);
+        for(const i of hands) check(mesh.applyBoneTransform(i,p.fromBufferAttribute(mesh.geometry.attributes.position,i)).applyMatrix4(mesh.matrixWorld),i);
+      }
+      console.log(file,action,{gap,angle});
+      assert.ok(Number.isFinite(gap) && gap>0, JSON.stringify({file,action,gap,worst}));
+      assert.ok(angle < (stances.includes(action) ? 32 : 39), JSON.stringify({file,action,angle}));
+    }
+    viewer.setMusicReaction(0,0,0);
+  }
 });
