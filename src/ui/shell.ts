@@ -115,6 +115,7 @@ export const shell = `
 
       <div class="divider"></div>
 
+      <div id="light-outfit-switcher" class="row wrap" style="margin-bottom:6px;align-items:center;"></div>
       <div class="row wrap" id="light-part-tabs">
         <button class="btn part-tab active" data-part="all" data-text="部位全体"></button>
         <button class="btn part-tab" data-part="face" data-text="部位顔"></button>

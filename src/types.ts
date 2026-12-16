@@ -15,6 +15,7 @@ export interface OutfitPreset {
   id: string;
   name: string;
   pmxPath: string;
+  lighting?: LightingConfig;
 }
 
 export interface LlmProfile {

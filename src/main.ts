@@ -588,7 +588,7 @@ async function bootstrap() {
         const ok = await save(edit ? {outfits: snapshot, activeOutfitId: target.id} : {activeOutfitId: target.id});
         if (!ok) throw new Error(t('保存失敗'));
       }
-      api.stage({type:'setLighting',args:[config.lighting]});
+      loadLightingForActiveOutfit();
       syncViewBtn();
 
       api.stage({type:'commit'});
@@ -700,16 +700,20 @@ async function bootstrap() {
   const cfgPartSpecVal = document.getElementById('cfg-part-spec-val') as HTMLSpanElement;
   const cfgPartGlow = document.getElementById('cfg-part-glow') as HTMLInputElement;
   const cfgPartGlowVal = document.getElementById('cfg-part-glow-val') as HTMLSpanElement;
+  const lightOutfitSwitcher = document.getElementById('light-outfit-switcher') as HTMLDivElement;
   const btnPartReset = document.getElementById('btn-part-reset') as HTMLButtonElement;
 
   const DEFAULT_PART_ADJUST: PartAdjust = { brightness: 1.0, saturation: 1.0, rim: 1.0, specular: 1.0, glow: 1.0 };
   let activeMaterialPart: 'all' | MaterialPartId = 'all';
   const draftPartAdjusts: Partial<Record<MaterialPartId, PartAdjust>> = {};
-  if (config.lighting?.parts) {
-    for (const [k, v] of Object.entries(config.lighting.parts)) {
-      if (v) draftPartAdjusts[k as MaterialPartId] = { ...DEFAULT_PART_ADJUST, ...v };
-    }
-  }
+
+  const getActiveOutfit = () =>
+    config.outfits.find((o) => o.id === config.activeOutfitId) || config.outfits[0];
+
+  const getActiveOutfitLighting = (): LightingConfig => {
+    const active = getActiveOutfit();
+    return active?.lighting || config.lighting;
+  };
 
   // Live lighting & material sliders + one-click look presets + per-part fine-tuning
   const LOOK_PRESETS: Record<string, LightingConfig> = {
@@ -769,15 +773,59 @@ async function bootstrap() {
     api.stage({type:'setLighting',args:[lighting]});
   };
 
-  syncLightingInputs(config.lighting);
-  applyLightingFromUI();
+  const renderLightOutfitSwitcher = () => {
+    if (!lightOutfitSwitcher) return;
+    lightOutfitSwitcher.innerHTML = '';
+    for (const o of config.outfits) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn' + (o.id === config.activeOutfitId ? ' active' : '');
+      btn.textContent = o.id === config.activeOutfitId ? `✦ ${o.name}` : o.name;
+      btn.onclick = () => {
+        if (o.id === config.activeOutfitId) return;
+        const item = config.outfits.find((x) => x.id === o.id);
+        if (item) void loadCurrentModel('outfit', item);
+      };
+      lightOutfitSwitcher.appendChild(btn);
+    }
+  };
+
+  const loadLightingForActiveOutfit = () => {
+    const l = getActiveOutfitLighting();
+    for (const k of Object.keys(draftPartAdjusts) as MaterialPartId[]) {
+      delete draftPartAdjusts[k];
+    }
+    if (l?.parts) {
+      for (const [k, v] of Object.entries(l.parts)) {
+        if (v) draftPartAdjusts[k as MaterialPartId] = { ...DEFAULT_PART_ADJUST, ...v };
+      }
+    }
+    syncLightingInputs(l);
+    if (activeMaterialPart !== 'all') syncPartInputs(activeMaterialPart);
+    renderLightOutfitSwitcher();
+    applyLightingFromUI();
+  };
+
+  const saveActiveOutfitLighting = async (lighting: LightingConfig): Promise<boolean> => {
+    const activeId = config.activeOutfitId;
+    const nextOutfits = config.outfits.map((o) =>
+      o.id === activeId ? { ...o, lighting: structuredClone(lighting) } : o
+    );
+    const draftMatch = draftOutfits.find((o) => o.id === activeId);
+    if (draftMatch) draftMatch.lighting = structuredClone(lighting);
+    return await save({ outfits: nextOutfits, lighting });
+  };
+
+  loadLightingForActiveOutfit();
 
   let lightingTimer = 0;
   const scheduleLightingSave = () => {
     clearTimeout(lightingTimer);
     lightingTimer = window.setTimeout(async () => {
       const lighting = readLightingFromUI();
-      if (!await save({lighting})) api.stage({type:'setLighting',args:[config.lighting]});
+      if (!await saveActiveOutfitLighting(lighting)) {
+        api.stage({type:'setLighting',args:[getActiveOutfitLighting()]});
+      }
     }, 350);
   };
 
@@ -838,9 +886,8 @@ async function bootstrap() {
       syncLightingInputs(preset);
       applyLightingFromUI();
       const fullLighting = readLightingFromUI();
-      if (!await save({lighting: fullLighting})) {
-        syncLightingInputs(config.lighting);
-        applyLightingFromUI();
+      if (!await saveActiveOutfitLighting(fullLighting)) {
+        loadLightingForActiveOutfit();
       }
     };
   });

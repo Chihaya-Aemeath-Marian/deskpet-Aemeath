@@ -237,11 +237,40 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     langProfiles.zh.systemPrompt = zhScript === 'zh-Hant' ? traditional : simplified;
   }
 
+  const normalizeLighting = (src) => {
+    const rawParts = src?.parts && typeof src.parts === 'object' ? src.parts : {};
+    const parts = {};
+    for (const partId of ['face', 'eye', 'skin', 'hair', 'cloth', 'accent']) {
+      const p = rawParts[partId];
+      if (p && typeof p === 'object') {
+        parts[partId] = {
+          brightness: Number(p.brightness ?? 1.0),
+          saturation: Number(p.saturation ?? 1.0),
+          rim: Number(p.rim ?? 1.0),
+          specular: Number(p.specular ?? 1.0),
+          glow: Number(p.glow ?? 1.0)
+        };
+      }
+    }
+    return {
+      brightness: Number(src?.brightness ?? DEFAULT_LIGHTING.brightness),
+      warmth: Number(src?.warmth ?? DEFAULT_LIGHTING.warmth),
+      rim: Number(src?.rim ?? DEFAULT_LIGHTING.rim),
+      contrast: Number(src?.contrast ?? DEFAULT_LIGHTING.contrast),
+      saturation: Number(src?.saturation ?? DEFAULT_LIGHTING.saturation),
+      skinSoft: Number(src?.skinSoft ?? DEFAULT_LIGHTING.skinSoft),
+      specular: Number(src?.specular ?? DEFAULT_LIGHTING.specular),
+      lightAngle: Number(src?.lightAngle ?? DEFAULT_LIGHTING.lightAngle),
+      ...(Object.keys(parts).length > 0 ? { parts } : {})
+    };
+  };
+
   const outfits = Array.isArray(raw && raw.outfits) && raw.outfits.length > 0
     ? raw.outfits.map((o, idx) => ({
         id: o.id || `outfit-${idx + 1}`,
         name: o.name || `衣装 ${idx + 1}`,
-        pmxPath: o.pmxPath || ''
+        pmxPath: o.pmxPath || '',
+        ...(o.lighting && typeof o.lighting === 'object' ? { lighting: normalizeLighting(o.lighting) } : {})
       }))
     : DEFAULT_OUTFITS.map((o) => ({ ...o, pmxPath: o.id === merged.activeOutfitId ? merged.pmxPath : '' }));
 
@@ -285,32 +314,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
   }
   const activeLlm = llmProfiles.find((p) => p.id === activeLlmId) || llmProfiles[0];
 
-  const rawParts = merged.lighting?.parts && typeof merged.lighting.parts === 'object' ? merged.lighting.parts : {};
-  const parts = {};
-  for (const partId of ['face', 'eye', 'skin', 'hair', 'cloth', 'accent']) {
-    const p = rawParts[partId];
-    if (p && typeof p === 'object') {
-      parts[partId] = {
-        brightness: Number(p.brightness ?? 1.0),
-        saturation: Number(p.saturation ?? 1.0),
-        rim: Number(p.rim ?? 1.0),
-        specular: Number(p.specular ?? 1.0),
-        glow: Number(p.glow ?? 1.0)
-      };
-    }
-  }
-
-  const lighting = {
-    brightness: Number(merged.lighting?.brightness ?? DEFAULT_LIGHTING.brightness),
-    warmth: Number(merged.lighting?.warmth ?? DEFAULT_LIGHTING.warmth),
-    rim: Number(merged.lighting?.rim ?? DEFAULT_LIGHTING.rim),
-    contrast: Number(merged.lighting?.contrast ?? DEFAULT_LIGHTING.contrast),
-    saturation: Number(merged.lighting?.saturation ?? DEFAULT_LIGHTING.saturation),
-    skinSoft: Number(merged.lighting?.skinSoft ?? DEFAULT_LIGHTING.skinSoft),
-    specular: Number(merged.lighting?.specular ?? DEFAULT_LIGHTING.specular),
-    lightAngle: Number(merged.lighting?.lightAngle ?? DEFAULT_LIGHTING.lightAngle),
-    ...(Object.keys(parts).length > 0 ? { parts } : {})
-  };
+  const lighting = normalizeLighting(merged.lighting);
 
   return {
     pmxPath: validTop ? merged.pmxPath : activeOutfit.pmxPath || merged.pmxPath,
