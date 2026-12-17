@@ -122,9 +122,23 @@ async function bootstrap() {
   });
   let finishLoad: ((error?:string)=>void) | undefined;
   let bubbleUntil = 0;
+  let bubbleSeq = 0;
+  let bubbleHideTimer = 0;
   function showBubble(text:string,duration=4000) {
-    bubbleUntil = Date.now()+duration;
+    clearTimeout(bubbleHideTimer);
+    bubbleSeq++;
+    bubbleUntil = duration > 0 ? Date.now()+duration : Date.now()+60000;
     api.stage({type:'bubble',text,duration});
+    return bubbleSeq;
+  }
+  function releaseBubble(seq: number, delayMs = 1400) {
+    clearTimeout(bubbleHideTimer);
+    bubbleUntil = Date.now() + delayMs;
+    bubbleHideTimer = window.setTimeout(() => {
+      if (bubbleSeq !== seq) return;
+      bubbleUntil = 0;
+      api.stage({type:'bubble',text:'',duration:0});
+    }, delayMs);
   }
   const ttsPlayer = new TtsPlayer(
     (frame) => api.stage({type:'setLipSync',args:[frame]}),
@@ -1897,6 +1911,8 @@ async function bootstrap() {
       let chosenExpr: ExpressionId = exprCtrl.getBase();
       let chosenMotion: MotionId = 'nod';
 
+      let bubbleSeqId = 0;
+      const willSpeakTts = (ttsOnline && Boolean(profile.refAudioPath)) || (chatMode === 'tts' && ttsOnline);
       if (chatMode === 'ai') {
         btnSpeak.textContent = t('応答中...');
         const llmRes = await window.petAPI.llmChat({
@@ -1930,7 +1946,8 @@ async function bootstrap() {
         chosenMotion =
           llmRes.motion && VALID_MOTIONS.has(llmRes.motion as MotionId) ? (llmRes.motion as MotionId) : 'nod';
         talkInput.value = '';
-        showBubble(bubbleText, readMs);
+        // When TTS will speak, hold bubble open for the entire audio duration instead of expiring mid-sentence
+        bubbleSeqId = showBubble(bubbleText, willSpeakTts ? 0 : readMs);
         api.stage({type:'playMotion',args:[chosenMotion === 'none' ? 'nod' : chosenMotion]});
 
         // Refresh affection & any newly learned short memory fact
@@ -1938,7 +1955,7 @@ async function bootstrap() {
         renderMemoryUI();
       } else {
         talkInput.value = '';
-        showBubble(bubbleText, calcReadingDurationMs(bubbleText, activeLang));
+        bubbleSeqId = showBubble(bubbleText, willSpeakTts ? 0 : calcReadingDurationMs(bubbleText, activeLang));
         api.stage({type:'triggerNod',args:[]});
       }
 
@@ -1973,14 +1990,20 @@ async function bootstrap() {
         });
 
         if (!ttsRes.ok) {
+          // TTS failed: release held bubble after normal reading time so user can still read it
+          if (willSpeakTts && bubbleSeq === bubbleSeqId) {
+            releaseBubble(bubbleSeqId, calcReadingDurationMs(bubbleText, activeLang));
+          }
           if (chatMode === 'tts') {
             toast(ttsRes.error || t('音声合成に失敗しました'));
           } else {
             refreshServiceHealth();
           }
         } else {
-          // Keep bubble visible throughout audio playback too
-          showBubble(bubbleText, calcReadingDurationMs(bubbleText, activeLang));
+          // Voice finished playing: gently dismiss the held bubble after a short beat (no duplicate pop-up!)
+          if (willSpeakTts && bubbleSeq === bubbleSeqId) {
+            releaseBubble(bubbleSeqId, 1400);
+          }
           if (ttsRes.audioBase64) {
             const saved = await window.petAPI.audioCacheSave(entryId, ttsRes.audioBase64);
             if (saved.ok && saved.audioFile) {

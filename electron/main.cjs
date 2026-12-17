@@ -471,10 +471,21 @@ function redock() {
 }
 function recoverDisplays() {
   const pet = petWindow.getBounds();
-  const nextPet = anchoredBounds(pet,lockedSize.pet.width,lockedSize.pet.height,screen.getDisplayMatching(pet).workArea);
-  lockedSize.pet = { width: nextPet.width, height: nextPet.height };
-  petWindow.setBounds(nextPet);
-  syncPetAnchor(nextPet);
+  const petWork = screen.getDisplayMatching(pet).workArea;
+  const cx = pet.x + pet.width / 2;
+  // Only rescue petWindow if her visible body center is actually off-screen (e.g. monitor unplugged);
+  // never shove her inward from a corner when invisible transparent side padding overhangs the edge.
+  const petOffScreen =
+    cx < petWork.x + 60 ||
+    cx > petWork.x + petWork.width - 60 ||
+    pet.y + pet.height < petWork.y + 80 ||
+    pet.y > petWork.y + petWork.height - 60;
+  if (petOffScreen) {
+    const nextPet = anchoredBounds(pet, lockedSize.pet.width, lockedSize.pet.height, petWork);
+    lockedSize.pet = { width: nextPet.width, height: nextPet.height };
+    petWindow.setBounds(nextPet);
+    syncPetAnchor(nextPet);
+  }
   const rect = controlWindow.getBounds();
   const work = screen.getDisplayMatching(rect).workArea;
   if (rect.x < work.x || rect.y < work.y || rect.x + rect.width > work.x + work.width ||
