@@ -16,6 +16,7 @@ const api = {
   setWindowSize: (width, height) => ipcRenderer.invoke('set-window-size', width, height),
   listDisplays: () => ipcRenderer.invoke('list-displays'),
   moveToDisplay: (displayId, targetRole) => ipcRenderer.invoke('move-to-display', displayId, targetRole),
+  listAppIcons: () => ipcRenderer.invoke('list-app-icons'),
   pickPmxFile: () => ipcRenderer.invoke('pick-pmx-file'),
   pickAudioFile: () => ipcRenderer.invoke('pick-audio-file'),
   pickGptSovitsDir: () => ipcRenderer.invoke('pick-gpt-sovits-dir'),
@@ -44,6 +45,7 @@ const api = {
   hideControls: () => ipcRenderer.send('hide-controls'),
   hideWindow: () => ipcRenderer.send('hide-window'),
   setPanelHeight: (height) => ipcRenderer.send('set-panel-height', height),
+  setBackgroundKeepAlive: (active) => ipcRenderer.send('control-bg-active', Boolean(active)),
   onResizeSaved: (cb) => ipcRenderer.on('resize-saved', (_event, ok) => cb(ok)),
 
   onFocusChat: (cb) => {

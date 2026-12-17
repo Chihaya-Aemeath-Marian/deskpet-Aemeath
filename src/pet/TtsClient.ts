@@ -7,10 +7,20 @@ export class TtsPlayer {
   private currentSource: AudioBufferSourceNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
   private rafId = 0;
+  private playGen = 0;
+  private active = false;
   private onLipSync: (frame: LipSyncFrame) => void;
+  private onActiveChange?: (active: boolean) => void;
 
-  constructor(onLipSync: (frame: LipSyncFrame) => void) {
+  constructor(onLipSync: (frame: LipSyncFrame) => void, onActiveChange?: (active: boolean) => void) {
     this.onLipSync = onLipSync;
+    this.onActiveChange = onActiveChange;
+  }
+
+  private setActive(next: boolean): void {
+    if (this.active === next) return;
+    this.active = next;
+    this.onActiveChange?.(next);
   }
 
   private ensureContext(): AudioContext {
@@ -19,15 +29,17 @@ export class TtsPlayer {
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.45;
+      this.analyser.connect(this.audioCtx.destination);
       this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
     }
     if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+      void this.audioCtx.resume().catch(() => {});
     }
     return this.audioCtx;
   }
 
   public stop(): void {
+    this.playGen++;
     if (this.currentSource) {
       try {
         this.currentSource.stop();
@@ -41,6 +53,10 @@ export class TtsPlayer {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      void this.audioCtx.suspend().catch(() => {});
+    }
+    this.setActive(false);
     this.onLipSync({ level: 0, low: 0, mid: 0, high: 0 });
   }
 
@@ -65,15 +81,17 @@ export class TtsPlayer {
 
   public async playAudioBuffer(arrayBuffer: ArrayBuffer): Promise<void> {
     this.stop();
+    const gen = this.playGen;
     const ctx = this.ensureContext();
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    if (gen !== this.playGen) return;
 
     return new Promise<void>((resolve) => {
       const source = ctx.createBufferSource();
       source.buffer = decoded;
       source.connect(this.analyser!);
-      this.analyser!.connect(ctx.destination);
       this.currentSource = source;
+      this.setActive(true);
 
       source.onended = () => {
         if (this.currentSource === source) {

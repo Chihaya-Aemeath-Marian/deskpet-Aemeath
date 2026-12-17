@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const { DEFAULT_APP_ICON, resolveAppIconId } = require('./app-icons.cjs');
 const APP_ROOT = path.resolve(__dirname, '..');
 const CONFIG_PATH = path.join(APP_ROOT, 'pet-config.json');
 const JVNV_F1_WAV = path.join(APP_ROOT, 'voices', 'ja', 'jvnv_F1_happy_regular_02.wav');
@@ -118,6 +119,8 @@ const DEFAULT_LLM_PROFILES = [
   }
 ];
 
+const RENDER_STYLES = ['enhanced', 'cel', 'classic'];
+
 const DEFAULT_LIGHTING = {
   brightness: 1.04,
   warmth: 0.06,
@@ -126,7 +129,8 @@ const DEFAULT_LIGHTING = {
   saturation: 1.14,
   skinSoft: 0.52,
   specular: 1.05,
-  lightAngle: 28
+  lightAngle: 28,
+  renderStyle: 'enhanced'
 };
 
 const DEFAULT_CONFIG = {
@@ -144,6 +148,7 @@ const DEFAULT_CONFIG = {
   gptSovitsDir: '',
   ttsUrl: 'http://127.0.0.1:9880',
   uiLang: 'ja',
+  appIcon: DEFAULT_APP_ICON,
   activeLang: 'ja',
   langProfiles: DEFAULT_LANG_PROFILES,
   speedFactor: 1.0,
@@ -261,6 +266,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
       skinSoft: Number(src?.skinSoft ?? DEFAULT_LIGHTING.skinSoft),
       specular: Number(src?.specular ?? DEFAULT_LIGHTING.specular),
       lightAngle: Number(src?.lightAngle ?? DEFAULT_LIGHTING.lightAngle),
+      renderStyle: RENDER_STYLES.includes(src?.renderStyle) ? src.renderStyle : DEFAULT_LIGHTING.renderStyle,
       ...(Object.keys(parts).length > 0 ? { parts } : {})
     };
   };
@@ -333,6 +339,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     gameMode: merged.gameMode === true,
     petHidden: merged.petHidden === true,
     theme: merged.theme === 'cosmos' ? 'cosmos' : 'snow',
+    appIcon: resolveAppIconId(merged.appIcon),
     uiLang: languages.includes(merged.uiLang) ? merged.uiLang : 'ja',
     zhScript,
     activeLang,

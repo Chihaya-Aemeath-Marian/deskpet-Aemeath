@@ -33,8 +33,10 @@ export class SystemAudioBeatDetector {
 
   public async start(): Promise<{ ok: boolean; error?: string }> {
     if (this.running) return { ok: true };
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
+      stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: 16, height: 16, frameRate: 2 },
         audio: true
       });
@@ -51,7 +53,7 @@ export class SystemAudioBeatDetector {
       video.play().catch(() => {});
       this.sinkVideo = video;
 
-      const ctx = new AudioContext();
+      ctx = new AudioContext();
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -71,6 +73,12 @@ export class SystemAudioBeatDetector {
       this.loop();
       return { ok: true };
     } catch (err) {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (this.sinkVideo) {
+        this.sinkVideo.srcObject = null;
+        this.sinkVideo = null;
+      }
+      if (ctx) void ctx.close().catch(() => {});
       return { ok: false, error: `音反応の開始に失敗しました: ${String(err)}` };
     }
   }

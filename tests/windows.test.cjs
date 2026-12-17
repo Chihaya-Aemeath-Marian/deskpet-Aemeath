@@ -55,10 +55,12 @@ function launchWindows(onFrameCheck, initial = {}) {
   const frameChecks=[];
   let cfg=normalizeConfig({llmApiKey:'private',...initial});
   class Window extends EventEmitter {
-    constructor({x,y,width,height,parent,frame,transparent,thickFrame,titleBarStyle,hasShadow,resizable,skipTaskbar,focusable=true}) {
+    constructor({x,y,width,height,parent,frame,transparent,thickFrame,titleBarStyle,hasShadow,resizable,skipTaskbar,focusable=true,webPreferences={}}) {
       super();
       this.skipTaskbar=skipTaskbar;
       this.focusable=focusable;
+      this.webPreferences={...webPreferences};
+      this.throttling=webPreferences.backgroundThrottling;
       assert.equal(frame,false);
       assert.equal(thickFrame,undefined);
       assert.equal(titleBarStyle,undefined);
@@ -66,7 +68,14 @@ function launchWindows(onFrameCheck, initial = {}) {
       assert.equal(resizable,false);
       assert.equal(transparent,true);
       assert.equal(parent,undefined);
-      this.webContents={send:(topic,data)=>{ if(topic==='runtime')this.last={...data}; }};
+      this.webContents={
+        send:(topic,data)=>{
+          this.sent.push([topic,data]);
+          if(topic==='runtime')this.last={...data};
+        },
+        setBackgroundThrottling:(value)=>{ this.throttling=value; }
+      };
+      this.sent=[];
       this.rect={x,y,width,height};
       windows.push(this);
     }
@@ -353,4 +362,26 @@ test('TTS launch uses the configured directory only when present',()=>{
     assert.equal(launches.length,1);
     assert.equal(launches[0].options.env.GPT_SOVITS_DIR,gptSovitsDir==='C:/Voice Engine'?gptSovitsDir:undefined);
   }
+});
+
+test('control window defaults to background throttling, toggles via control-only IPC, and wakes for graceful quit',()=>{
+  const {pet,control,tray,run}=launchWindows();
+  assert.equal(control.throttling,true);
+
+  // Stage sender cannot mutate control window throttling
+  run(pet,'control-bg-active',true);
+  assert.equal(control.throttling,true);
+
+  // Control sender toggles keep-alive cleanly
+  run(control,'control-bg-active',true);
+  assert.equal(control.throttling,false);
+  run(control,'control-bg-active',false);
+  assert.equal(control.throttling,true);
+
+  // Graceful quit disables throttling before dispatching pet-farewell
+  const quitItem=tray.menu.at(-1);
+  assert.ok(quitItem && typeof quitItem.click==='function');
+  quitItem.click();
+  assert.equal(control.throttling,false);
+  assert.ok(control.sent.some(([topic])=>topic==='pet-farewell'));
 });

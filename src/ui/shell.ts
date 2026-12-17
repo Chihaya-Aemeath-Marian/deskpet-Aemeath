@@ -120,6 +120,14 @@ export const shell = `
         <button id="btn-display-refresh" class="btn" data-text="更新"></button>
       </div>
 
+      <div class="app-icon-picker">
+        <div class="row">
+          <span class="label" data-text="アプリアイコン"></span>
+          <span id="app-icon-current" class="status-text app-icon-current"></span>
+        </div>
+        <div id="app-icon-grid" class="app-icon-grid" role="radiogroup"></div>
+      </div>
+
       <div class="divider"></div>
 
       <div id="light-outfit-switcher" class="row wrap" style="margin-bottom:6px;align-items:center;"></div>
@@ -134,6 +142,12 @@ export const shell = `
       </div>
 
       <div id="light-global-box">
+      <div class="row wrap" id="render-style-row">
+        <span class="label" data-text="描画スタイル"></span>
+        <button class="btn render-style-btn active" data-style="enhanced" data-text="精細実機"></button>
+        <button class="btn render-style-btn" data-style="cel" data-text="軽量トゥーン"></button>
+        <button class="btn render-style-btn" data-style="classic" data-text="原版ソフト"></button>
+      </div>
       <div class="row wrap">
         <span class="label" data-text="質感プリセット"></span>
         <button class="btn look-preset" data-preset="standard" data-text="標準"></button>

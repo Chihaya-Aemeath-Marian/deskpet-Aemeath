@@ -140,65 +140,94 @@ while True:
 
 const psWatcher = `
 $ownPid = [uint32]$args[0]
-Add-Type -Name FsWatch -Namespace Native -MemberDefinition @'
-[StructLayout(LayoutKind.Sequential)] public struct RECT { public int left, top, right, bottom; }
-[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public int dwFlags; }
-[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
-[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
-[DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int idx);
-[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-[DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
-[DllImport("user32.dll")] public static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFO mi);
-[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, uint a, out RECT r, int s);
-[DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
-'@
-$skipCls = @('Progman','WorkerW','Shell_TrayWnd','Shell_SecondaryTrayWnd','Windows.UI.Core.CoreWindow','Chrome_WidgetWin_1','MozillaWindowClass','ApplicationFrameWindow','CabinetWClass','CASCADIA_HOSTING_WINDOW_CLASS')
-$skipExe = @('chrome','msedge','firefox','opera','opera_gx','brave','vivaldi','arc','waterfox','floorp','zen','explorer','code','devenv','cursor','antigravity','discord','slack','teams','ms-teams','telegram','wechat','qq','line','obs64','vlc','potplayermini64','mpv','windowsterminal','powershell','pwsh','cmd','notepad','spotify','steamwebhelper','electron')
-$last = -1
-$sb = New-Object System.Text.StringBuilder 128
-while ($true) {
-  $cur = 0
-  try {
-    $fg = [Native.FsWatch]::GetForegroundWindow()
-    if ($fg -ne [IntPtr]::Zero -and [Native.FsWatch]::IsWindowVisible($fg) -and -not [Native.FsWatch]::IsIconic($fg)) {
-      $p = [uint32]0
-      [void][Native.FsWatch]::GetWindowThreadProcessId($fg, [ref]$p)
-      if ($p -ne 0 -and $p -ne $ownPid) {
-        $pname = ''
-        try { $pname = (Get-Process -Id $p -ErrorAction Stop).ProcessName.ToLower() } catch {}
-        $sb.Length = 0
-        [void][Native.FsWatch]::GetClassNameW($fg, $sb, 128)
-        if (($skipExe -notcontains $pname) -and ($skipCls -notcontains $sb.ToString())) {
-          $q = 0
-          if ([Native.FsWatch]::SHQueryUserNotificationState([ref]$q) -eq 0 -and $q -eq 3) {
-            $cur = 1
-          } else {
-            $st = [Native.FsWatch]::GetWindowLongW($fg, -16)
-            if (-not ((($st -band 0x00C00000) -eq 0x00C00000) -and (($st -band 0x00040000) -ne 0))) {
-              $r = New-Object Native.FsWatch+RECT
-              if ([Native.FsWatch]::DwmGetWindowAttribute($fg, 9, [ref]$r, 16) -ne 0) {
-                [void][Native.FsWatch]::GetWindowRect($fg, [ref]$r)
-              }
-              $hm = [Native.FsWatch]::MonitorFromWindow($fg, 2)
-              if ($hm -ne [IntPtr]::Zero) {
-                $mi = New-Object Native.FsWatch+MONITORINFO
-                $mi.cbSize = 40
-                if ([Native.FsWatch]::GetMonitorInfoW($hm, [ref]$mi)) {
-                  $m = $mi.rcMonitor
-                  if ($r.left -le ($m.left + 2) -and $r.top -le ($m.top + 2) -and $r.right -ge ($m.right - 2) -and $r.bottom -ge ($m.bottom - 2)) {
-                    $cur = 1
-                  }
-                }
-              }
-            }
-          }
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace Native {
+public static class FsWatch {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int left, top, right, bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public int dwFlags; }
+
+  [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr h, int idx);
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+  [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFO mi);
+  [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, uint a, out RECT r, int s);
+  [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int state);
+  [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern bool QueryFullProcessImageNameW(IntPtr h, uint flags, StringBuilder buf, ref uint size);
+  [DllImport("kernel32.dll", SetLastError=true)] private static extern bool CloseHandle(IntPtr h);
+
+  private static readonly StringBuilder ClsBuf = new StringBuilder(128);
+  private static readonly StringBuilder ExeBuf = new StringBuilder(512);
+  private static readonly HashSet<string> SkipCls = new HashSet<string>(StringComparer.Ordinal) {
+    "Progman","WorkerW","Shell_TrayWnd","Shell_SecondaryTrayWnd","Windows.UI.Core.CoreWindow",
+    "Chrome_WidgetWin_1","MozillaWindowClass","ApplicationFrameWindow","CabinetWClass","CASCADIA_HOSTING_WINDOW_CLASS"
+  };
+  private static readonly HashSet<string> SkipExe = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+    "chrome.exe","msedge.exe","firefox.exe","opera.exe","opera_gx.exe","brave.exe","vivaldi.exe","arc.exe","waterfox.exe","floorp.exe","zen.exe",
+    "explorer.exe","searchhost.exe","startmenuexperiencehost.exe","shellexperiencehost.exe",
+    "code.exe","devenv.exe","cursor.exe","antigravity.exe","idea64.exe","pycharm64.exe",
+    "discord.exe","slack.exe","teams.exe","ms-teams.exe","telegram.exe","wechat.exe","qq.exe","line.exe",
+    "obs64.exe","vlc.exe","potplayermini64.exe","potplayermini.exe","mpv.exe",
+    "windowsterminal.exe","powershell.exe","pwsh.exe","cmd.exe","notepad.exe","notepad++.exe",
+    "spotify.exe","steamwebhelper.exe","electron.exe"
+  };
+
+  public static int IsFullscreenGame(uint ownPid) {
+    IntPtr fg = GetForegroundWindow();
+    if (fg == IntPtr.Zero || !IsWindowVisible(fg) || IsIconic(fg)) return 0;
+    uint pid = 0;
+    GetWindowThreadProcessId(fg, out pid);
+    if (pid == 0 || pid == ownPid) return 0;
+    ClsBuf.Length = 0;
+    int cn = GetClassNameW(fg, ClsBuf, 128);
+    if (cn > 0 && SkipCls.Contains(ClsBuf.ToString())) return 0;
+    IntPtr hp = OpenProcess(0x1000, false, pid);
+    if (hp != IntPtr.Zero) {
+      try {
+        ExeBuf.Length = 0;
+        uint sz = 512;
+        if (QueryFullProcessImageNameW(hp, 0, ExeBuf, ref sz)) {
+          string exe = Path.GetFileName(ExeBuf.ToString());
+          if (SkipExe.Contains(exe)) return 0;
         }
+      } finally {
+        CloseHandle(hp);
       }
     }
-  } catch {}
+    int q = 0;
+    if (SHQueryUserNotificationState(out q) == 0 && q == 3) return 1;
+    int st = GetWindowLongW(fg, -16);
+    if ((st & 0x00C00000) == 0x00C00000 && (st & 0x00040000) != 0) return 0;
+    RECT r;
+    if (DwmGetWindowAttribute(fg, 9, out r, 16) != 0) {
+      if (!GetWindowRect(fg, out r)) return 0;
+    }
+    IntPtr hm = MonitorFromWindow(fg, 2);
+    if (hm == IntPtr.Zero) return 0;
+    MONITORINFO mi = new MONITORINFO();
+    mi.cbSize = 40;
+    if (!GetMonitorInfoW(hm, ref mi)) return 0;
+    RECT m = mi.rcMonitor;
+    return (r.left <= m.left + 2 && r.top <= m.top + 2 && r.right >= m.right - 2 && r.bottom >= m.bottom - 2) ? 1 : 0;
+  }
+}
+}
+'@
+$last = -1
+while ($true) {
+  $cur = 0
+  try { $cur = [Native.FsWatch]::IsFullscreenGame($ownPid) } catch {}
   if ($cur -ne $last) { $last = $cur; [Console]::Out.WriteLine($cur); [Console]::Out.Flush() }
   Start-Sleep -Milliseconds 1500
 }
@@ -212,6 +241,12 @@ function startFullscreenWatch(onChange) {
   const attach = (proc, fallback) => {
     child = proc;
     let buf = '';
+    let fellBack = false;
+    const triggerFallback = () => {
+      if (stopped || fellBack || !fallback) return;
+      fellBack = true;
+      fallback();
+    };
     proc.stdout.on('data', chunk => {
       buf += chunk.toString('utf8');
       const lines = buf.split(/\r?\n/);
@@ -221,8 +256,9 @@ function startFullscreenWatch(onChange) {
         if (v === '1' || v === '0') onChange(v === '1');
       }
     });
-    proc.on('error', () => {
-      if (!stopped && fallback) fallback();
+    proc.on('error', triggerFallback);
+    proc.on('exit', (code) => {
+      if (!stopped && code !== 0) triggerFallback();
     });
   };
 

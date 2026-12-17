@@ -140,3 +140,76 @@ test('voice settings persist across independent saves in a temporary store', t=>
   const {activeLang,speedFactor,gptSovitsDir}=loadConfig();
   assert.deepEqual([activeLang,speedFactor,gptSovitsDir],['ko',1.25,'C:/Voice Engine']);
 });
+
+test('renderStyle defaults to enhanced, sanitizes invalid values, and persists per outfit', t=>{
+  const {loadConfig,saveConfig}=fixture(t,'{}');
+  assert.equal(loadConfig().lighting.renderStyle, 'enhanced');
+  assert.equal(normalizeConfig({lighting:{renderStyle:'bogus'}}).lighting.renderStyle, 'enhanced');
+  saveConfig({lighting:{renderStyle:'classic'}});
+  assert.equal(loadConfig().lighting.renderStyle, 'classic');
+  const outfits = loadConfig().outfits.map(o =>
+    o.id === 'battle'
+      ? { ...o, lighting: { brightness: 1.0, warmth: 0, rim: 1.0, renderStyle: 'cel' } }
+      : o
+  );
+  saveConfig({outfits});
+  const reloaded = loadConfig();
+  assert.equal(reloaded.outfits.find(o => o.id === 'battle').lighting.renderStyle, 'cel');
+  assert.equal(reloaded.lighting.renderStyle, 'classic');
+});
+
+test('appIcon defaults to 01, persists selection, and all 28 icon assets are metadata-free', t=>{
+  const { APP_ICONS, DEFAULT_APP_ICON, resolveAppIconPaths } = require('../electron/app-icons.cjs');
+  const appRoot = path.resolve(__dirname, '..');
+  const {loadConfig,saveConfig} = fixture(t,'{}');
+
+  assert.equal(DEFAULT_APP_ICON, '01');
+  assert.equal(APP_ICONS.length, 28);
+  assert.equal(APP_ICONS[0].id, '01');
+  assert.equal(APP_ICONS[27].id, '28');
+  assert.equal(loadConfig().appIcon, '01');
+  assert.equal(normalizeConfig({appIcon:'nonexistent'}).appIcon, '01');
+  saveConfig({appIcon:'27'});
+  assert.equal(loadConfig().appIcon, '27');
+
+  const allowedChunks = new Set(['IHDR', 'IDAT', 'IEND']);
+  const forbidden = ['NovelAI', 'Description', 'Comment', 'Software', 'artist:', 'masterpiece', 'stealth_png', 'tEXt', 'iTXt', 'zTXt', 'eXIf'];
+  const assertCleanPng = (buf, label) => {
+    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', label);
+    let pos = 8;
+    while (pos < buf.length) {
+      const len = buf.readUInt32BE(pos);
+      const type = buf.subarray(pos + 4, pos + 8).toString('ascii');
+      assert.ok(allowedChunks.has(type), `${label}: unexpected chunk ${type}`);
+      pos += 12 + len;
+    }
+    for (const token of forbidden) {
+      assert.equal(buf.includes(Buffer.from(token)), false, `${label}: forbidden token ${token}`);
+    }
+  };
+  const assertCleanIco = (buf, label) => {
+    assert.equal(buf.readUInt16LE(0), 0, label);
+    assert.equal(buf.readUInt16LE(2), 1, label);
+    const count = buf.readUInt16LE(4);
+    assert.ok(count >= 6, label);
+    for (let i = 0; i < count; i++) {
+      const base = 6 + i * 16;
+      const size = buf.readUInt32LE(base + 8);
+      const offset = buf.readUInt32LE(base + 12);
+      assertCleanPng(buf.subarray(offset, offset + size), `${label}[${i}]`);
+    }
+  };
+
+  for (const item of APP_ICONS) {
+    const p = resolveAppIconPaths(appRoot, item.id);
+    assert.ok(fs.existsSync(p.png), p.png);
+    assert.ok(fs.existsSync(p.ico), p.ico);
+    assertCleanPng(fs.readFileSync(p.png), item.id + '.png');
+    assertCleanIco(fs.readFileSync(p.ico), item.id + '.ico');
+  }
+  const defPaths = resolveAppIconPaths(appRoot, '01');
+  assert.ok(fs.readFileSync(path.join(appRoot, 'assets', 'aemeath-avatar.png')).equals(fs.readFileSync(defPaths.png)));
+  assert.ok(fs.readFileSync(path.join(appRoot, 'assets', 'aemeath-avatar.ico')).equals(fs.readFileSync(defPaths.ico)));
+  assert.ok(fs.readFileSync(path.join(appRoot, 'assets', 'icon.png')).equals(fs.readFileSync(defPaths.png)));
+  assert.ok(fs.readFileSync(path.join(appRoot, 'assets', 'icon.ico')).equals(fs.readFileSync(defPaths.ico)));
+});

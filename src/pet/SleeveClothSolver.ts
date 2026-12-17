@@ -2,14 +2,36 @@ import { Bone, Line3, Quaternion, SkinnedMesh, Vector3 } from 'three';
 
 class Capsule {
   readonly axis = new Line3();
+  minX = 0;
+  maxX = 0;
+  minY = 0;
+  maxY = 0;
+  minZ = 0;
+  maxZ = 0;
+  rPad = 0;
+  rPadSq = 0;
   constructor(readonly a: Bone, readonly b: Bone, public radius: number, readonly extension: number) {
-    this.refresh();
+    this.refresh(false, 0);
   }
-  refresh() {
+  refresh(fromWorld = false, pad = 0) {
     const { start, end } = this.axis;
-    this.a.getWorldPosition(start);
-    this.b.getWorldPosition(end);
-    end.lerp(start, -this.extension);
+    if (fromWorld) {
+      start.setFromMatrixPosition(this.a.matrixWorld);
+      end.setFromMatrixPosition(this.b.matrixWorld);
+    } else {
+      this.a.getWorldPosition(start);
+      this.b.getWorldPosition(end);
+    }
+    if (this.extension !== 0) end.lerp(start, -this.extension);
+    const r = this.radius + pad;
+    this.rPad = r;
+    this.rPadSq = r * r;
+    this.minX = (start.x < end.x ? start.x : end.x) - r;
+    this.maxX = (start.x > end.x ? start.x : end.x) + r;
+    this.minY = (start.y < end.y ? start.y : end.y) - r;
+    this.maxY = (start.y > end.y ? start.y : end.y) + r;
+    this.minZ = (start.z < end.z ? start.z : end.z) - r;
+    this.maxZ = (start.z > end.z ? start.z : end.z) + r;
   }
 }
 
@@ -25,6 +47,8 @@ function segment(bone: Bone, child: Bone | undefined, previous: Bone) {
 
 type Segment = ReturnType<typeof segment>;
 type Column = { nodes: Segment[], anchor: Vector3, lane: number };
+const CONTACT_PADDING = .018;
+const MAX_BEND = .22;
 
 // Contact is solved on the fixed-length links, never by translating the cuff.
 export class SleeveClothSolver {
@@ -129,27 +153,38 @@ export class SleeveClothSolver {
       : cap.radius;
   }
 
-  private constrain(point: Vector3, k: number, caps: Capsule[]) {
+  private constrain(point: Vector3, k: number, caps: Capsule[], fixedRadius: boolean) {
     const { temp, scale } = this;
-    for (const c of caps) {
-      const r = this.radiusAt(c,k)+.018*scale;
-      const {start,end} = c.axis;
-      if (point.y < Math.min(start.y,end.y)-r || point.y > Math.max(start.y,end.y)+r ||
-          point.x < Math.min(start.x,end.x)-r || point.x > Math.max(start.x,end.x)+r) continue;
-      c.axis.closestPointToPoint(point,true,temp);
-      temp.subVectors(point,temp);
-      if (temp.lengthSq() >= r*r) continue;
-      const distance = temp.length();
-      if (distance < 1e-7) temp.set(this.side,0,0);
-      point.addScaledVector(temp.normalize(), r-distance);
+    const px = point.x, py = point.y, pz = point.z;
+    for (let i = 0; i < caps.length; i++) {
+      const c = caps[i];
+      if (py < c.minY || py > c.maxY || px < c.minX || px > c.maxX || pz < c.minZ || pz > c.maxZ) continue;
+      const r = fixedRadius ? c.rPad : this.radiusAt(c, k) + CONTACT_PADDING * scale;
+      const rSq = fixedRadius ? c.rPadSq : r * r;
+      c.axis.closestPointToPoint(point, true, temp);
+      temp.subVectors(point, temp);
+      const dSq = temp.lengthSq();
+      if (dSq >= rSq) continue;
+      const distance = Math.sqrt(dSq);
+      if (distance < 1e-7) temp.set(this.side, 0, 0);
+      else temp.multiplyScalar(1 / distance);
+      point.addScaledVector(temp, r - distance);
     }
   }
 
-  update(delta: number, time: number, beat: number, energy = 0) {
+  private limitBend(prev: Vector3, direction: Vector3, budget = Math.PI) {
+    const angle = prev.angleTo(direction);
+    if (angle <= MAX_BEND) return;
+    this.temp.crossVectors(prev,direction).normalize();
+    direction.applyAxisAngle(this.temp,-Math.min(angle-MAX_BEND,budget));
+  }
+
+  update(delta: number, time: number, beat: number, energy = 0, worldMatricesFresh = false) {
     const dt = Math.min(.05, Math.max(0, delta));
     const { temp, target, rotation, scale, side, start, radial, anchorMotion } = this;
-    for (const cap of this.capsules) cap.refresh();
-    for (const cap of this.hair) cap.refresh();
+    const pad = CONTACT_PADDING * scale;
+    for (let i = 0; i < this.capsules.length; i++) this.capsules[i].refresh(worldMatricesFresh, pad);
+    for (let i = 0; i < this.hair.length; i++) this.hair[i].refresh(worldMatricesFresh, pad);
     const arm = this.upper?.axis;
     if (arm) {
       anchorMotion.copy(arm.start).lerp(arm.end,.82);
@@ -173,7 +208,10 @@ export class SleeveClothSolver {
       start.copy(nodes[0].axis).applyQuaternion(rotation);
       const parent = this.parentRotation.copy(rotation);
       const raised = arm ? Math.min(1,Math.max(0,(arm.end.y-arm.start.y)/scale*.55+.20)) : 0;
-      start.lerp(temp.set(side*.71,.12,.69),raised*.78).addScaledVector(radial,.16).normalize();
+      // A raised cuff wraps around the arm. Let the sheet leave it together
+      // along the outward/downward tangent, before resolving individual contacts.
+      // Following each anchor normal here sends the top lane over the elbow.
+      start.addScaledVector(radial,.16).lerp(temp.set(side*.86,-.5,-.1),raised).normalize();
       for (let k=0; k<nodes.length; k++) {
         const node = nodes[k];
         const u = k/(nodes.length-1);
@@ -199,21 +237,24 @@ export class SleeveClothSolver {
           const correction = Math.max(-.15,Math.min(.4,width-Math.max(.21,Math.min(.44,width))));
           node.direction.addScaledVector(temp.normalize(),correction*2.1).normalize();
         }
-        if (k) {
-          const prev = nodes[k-1].direction;
-          const angle = prev.angleTo(node.direction);
-          if (angle > .225) node.direction.lerp(prev,1-.221/angle).normalize();
-        }
+        if (k) this.limitBend(nodes[k-1].direction,node.direction);
         if (nodes[k+1]) {
           const next = nodes[k+1].point;
+          let projected = false;
           for (let pass=0;pass<8;pass++) {
             next.copy(node.point).addScaledVector(node.direction,node.length);
-            this.constrain(next,k+1,this.capsules);
-            this.constrain(next,k+1,this.hair);
+            this.constrain(next,k+1,this.capsules,false);
+            this.constrain(next,k+1,this.hair,true);
             target.subVectors(next,node.point).normalize();
             const diff = target.distanceToSquared(node.direction);
             node.direction.copy(target);
             if (diff < 1e-12) break;
+            projected = true;
+          }
+          // Bound the tip displacement by half the contact padding (arc = rθ).
+          // Larger corrections must yield to the collision constraint.
+          if (projected && k) {
+            this.limitBend(nodes[k-1].direction,node.direction,CONTACT_PADDING*scale*.5/node.length);
           }
           next.copy(node.point).addScaledVector(node.direction,node.length);
         }

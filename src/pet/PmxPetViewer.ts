@@ -1,8 +1,30 @@
 import { HairRibbonSolver } from './HairRibbonSolver';
 import { SleeveClothSolver } from './SleeveClothSolver';
+import { PmxGrantSolver } from './PmxGrantSolver';
 import {
+  ArmBiomechanicsSolver,
+  buildArmRig,
+  buildBodyClearanceProfile,
+  type ArmPoseTarget,
+  type ArmRig,
+  type BodyClearanceProfile,
+  type ClavicleDelta,
+  type DressEnvelope
+} from './ArmBiomechanics';
+import {
+  IdleMotionScheduler,
+  MOTION_DURATIONS,
+  evaluateMotionFrame,
+  resolveSpineBones,
+  type SpineBones,
+  type StretchVariant
+} from './MotionChoreography';
+import {
+  applyRenderStyleToMesh,
+  classifyMaterial,
   createSharedMaterialUniforms,
   enhancePmxMaterials,
+  resolveRenderStyle,
   updateSharedMaterialUniforms
 } from './MaterialEnhancer';
 import {ModelResources} from './ModelResources';
@@ -15,7 +37,7 @@ import { MMDLoader } from 'three/examples/jsm/loaders/MMDLoader.js';
 import { TGALoader } from 'three/examples/jsm/loaders/TGALoader.js';
 import { CCDIKSolver } from 'three/examples/jsm/animation/CCDIKSolver.js';
 import { MMDAnimationHelper } from 'three/examples/jsm/animation/MMDAnimationHelper.js';
-import type { ExpressionId, HitZone, LightingConfig, MotionId, ViewMode, VmdFileEntry } from '../types';
+import type { ExpressionId, HitZone, LightingConfig, MotionId, RenderStyleId, ViewMode, VmdFileEntry } from '../types';
 
 export interface LipSyncFrame {
   level: number;
@@ -48,28 +70,22 @@ const ALL_MANAGED_NON_VOWEL_MORPHS: string[] = Array.from(
   ])
 ).filter((n) => n !== 'あ' && n !== 'い' && n !== 'う' && n !== 'お');
 
-const MOTION_DURATIONS: Record<Exclude<MotionId, 'none'>, number> = {
-  wave: 2.3,
-  nod: 0.85,
-  tilt: 2.2,
-  happy: 1.65,
-  shy: 2.4,
-  stretch: 2.8,
-  yawn: 3.1,
-  lookAround: 3.2,
-  swayDance: 3.6,
-  pet: 2.9,
-  farewell: 3.8,
-  walk: 1.15
-};
+const CORE_MORPH_NAMES = new Set<string>([...ALL_MANAGED_NON_VOWEL_MORPHS, 'あ', 'い', 'う', 'お']);
+const IDLE_STANCES: readonly IdleStance[] = ['relaxedL', 'relaxedR', 'attentive', 'gentleSway'];
+const AUTO_EXPR_POOL: readonly ExpressionId[] = ['smile', 'happy', 'wink', 'star'];
+const FINGER_NAMES = ['人指', '中指', '薬指', '小指'] as const;
+const LEFT_FINGER_BONES = FINGER_NAMES.map((f) => [`左${f}１`, `左${f}２`, `左${f}３`] as const);
+const RIGHT_FINGER_BONES = FINGER_NAMES.map((f) => [`右${f}１`, `右${f}２`, `右${f}３`] as const);
+const SPLAY_BIAS: readonly [number, number, number, number] = [1.0, 0.28, -0.32, -1.0];
+const DEFAULT_HAND_THUMB: readonly [number, number, number] = [0, 0, 0];
+const TALK_HAND_THUMB: readonly [number, number, number] = [0, -0.03, -0.04];
+const DEFAULT_JOINT_RATIO: readonly [number, number, number] = [0.85, 1.12, 0.78];
+const EYE_BONES: readonly ['左目', '右目'] = ['左目', '右目'];
+const ROOT_CLAMP_BONES: readonly ['センター', '全ての親'] = ['センター', '全ての親'];
 
-interface PmxGrant {
-  index: number;
-  parentIndex: number;
-  ratio: number;
-  isLocal?: boolean;
-  affectRotation?: boolean;
-  affectPosition?: boolean;
+interface SparseMorphDelta {
+  indices: Uint32Array;
+  values: Float32Array;
 }
 
 function pointerGaze(value: number) {
@@ -97,48 +113,7 @@ class Pursuit {
 }
 
 const LIGHT = { fill: 0.88, key: 1.56, rim: 0.68 };
-
-interface ArmRig {
-  side: 1 | -1; // +1 = Left (+X), -1 = Right (-X)
-  upper: THREE.Bone;
-  elbow: THREE.Bone;
-  wrist: THREE.Bone;
-  upperLen: number;
-  lowerLen: number;
-  uDirRest: THREE.Vector3;
-  fDirRest: THREE.Vector3;
-  bRest: THREE.Vector3; // rest back-of-elbow unit vector perpendicular to uDirRest
-}
-
-interface ArmPoseTarget {
-  /** Desired wrist offset from shoulder in normalized arm-length units (x: outward*side, y: up, z: forward) */
-  tx: number;
-  ty: number;
-  tz: number;
-  /** Elbow pole direction (x: outward*side, y: up, z: forward) */
-  px: number;
-  py: number;
-  pz: number;
-  /** Extra upper-arm roll around upper-arm axis (radians) to orient palm naturally */
-  twist: number;
-  /** Gentle local wrist rotation (x, y, z) */
-  wx: number;
-  wy: number;
-  wz: number;
-}
-
-function smoothEnvelope(progress: number, fadeIn = 0.2, fadeOut = 0.25): number {
-  if (progress <= 0 || progress >= 1) return 0;
-  let v = 1;
-  if (progress < fadeIn) {
-    const t = progress / fadeIn;
-    v = t * t * (3 - 2 * t);
-  } else if (progress > 1 - fadeOut) {
-    const t = (1 - progress) / fadeOut;
-    v = t * t * (3 - 2 * t);
-  }
-  return v;
-}
+const LIGHT_CLASSIC = { fill: 1.42, key: 0.89, rim: 0.52 };
 
 function windowsPathToPetUrl(winPath: string): string {
   const normalized = winPath.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -149,36 +124,11 @@ function windowsPathToPetUrl(winPath: string): string {
   return `pet-file://local/${parts.join('/')}`;
 }
 
-function measureDress(mesh: THREE.SkinnedMesh, hip: THREE.Bone | undefined, arm: ArmRig | null) {
-  if (!hip || !arm) return null;
-  const {position, skinIndex, skinWeight} = mesh.geometry.attributes;
-  const origin = hip.getWorldPosition(new THREE.Vector3()).sub(mesh.position);
-  const length = arm.upperLen + arm.lowerLen;
-  const step = length / 20;
-  const top = arm.upper.getWorldPosition(new THREE.Vector3()).y - mesh.position.y - origin.y - length*.3;
-  const rows = Array.from({length:21},()=>({x:0,z:0}));
-  const body = mesh.skeleton.bones.map(b=>/^(上半身|下半身|スカート|腰)/.test(b.name));
-  for (let i=0;i<position.count;i++) {
-    const row = rows[Math.round((top+origin.y-position.getY(i))/step)];
-    if (!row) continue;
-    let dominant = 0;
-    for (let k=1;k<4;k++) {
-      if (skinWeight.getComponent(i,k)>skinWeight.getComponent(i,dominant)) dominant=k;
-    }
-    if (!body[skinIndex.getComponent(i,dominant)]) continue;
-    row.x = Math.max(row.x,Math.abs(position.getX(i)-origin.x));
-    row.z = Math.max(row.z,position.getZ(i)-origin.z);
-  }
-  // Sparse horizontal edge loops leave dips between successive rings.
-  const envelope = rows.map((_,i)=>{
-    const band = rows.slice(Math.max(0,i-2),i+3);
-    return {x:Math.max(...band.map(r=>r.x)),z:Math.max(...band.map(r=>r.z))};
-  });
-  return {hip,rows:envelope,step,top};
-}
-
 class PmxRig {
-  protected dress: ReturnType<typeof measureDress> = null;
+  protected dress: DressEnvelope | null = null;
+  protected bodyProfile: BodyClearanceProfile | null = null;
+  protected spineBones: SpineBones = { lower: '上半身', mid: '上半身2', upper: '上半身2' };
+  protected grantSolver: PmxGrantSolver | null = null;
   protected mesh: THREE.SkinnedMesh | null = null;
   protected boneMap = new Map<string, THREE.Bone>();
   protected restEuler = new Map<string, THREE.Euler>();
@@ -190,6 +140,8 @@ class PmxRig {
   protected rightArmRig: ArmRig | null = null;
   protected sleeves: SleeveClothSolver[] = [];
   protected morphDict: Record<string, number> = {};
+  protected sparseMorphs = new Map<string, SparseMorphDelta>();
+  protected totalMorphCount = 0;
   protected activeExprPresets: Record<ExpressionId, Record<string, number>> = { ...BASE_EXPRESSION_PRESETS };
   protected activeManagedMorphs: string[] = ALL_MANAGED_NON_VOWEL_MORPHS.slice();
   protected mixer: THREE.AnimationMixer | null = null;
@@ -217,18 +169,23 @@ class PmxRig {
     const box = new THREE.Box3().setFromObject(mesh, true);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
+    box.getSize(size);
     box.getCenter(center);
 
     mesh.position.set(-center.x, -box.min.y, -center.z);
     this.mesh = mesh;
     this.mixer = new THREE.AnimationMixer(mesh);
 
+    const bindQuats: THREE.Quaternion[] = [];
+    const bindPositions: THREE.Vector3[] = [];
     if (mesh.skeleton) {
       for (const bone of mesh.skeleton.bones) {
         this.boneMap.set(bone.name, bone);
         this.restEuler.set(bone.name, bone.rotation.clone());
         this.restQuat.set(bone.name, bone.quaternion.clone());
         this.restPos.set(bone.name, bone.position.clone());
+        bindQuats.push(bone.quaternion.clone());
+        bindPositions.push(bone.position.clone());
       }
     }
 
@@ -236,14 +193,19 @@ class PmxRig {
     if (mmdData?.iks && Array.isArray(mmdData.iks) && mmdData.iks.length > 0) {
       this.ikSolver = new CCDIKSolver(mesh, mmdData.iks);
     }
+    this.grantSolver = new PmxGrantSolver(mesh, bindQuats, bindPositions);
 
+    this.compactMorphTargets(mesh);
     this.morphDict = mesh.morphTargetDictionary ? { ...mesh.morphTargetDictionary } : {};
     this.rebuildExpressionMapForModel();
 
-    // Measure arm rigs & cape drape bones from clean PMX rest pose before applying standing pose
+    // Measure arm rigs, spine chain & whole-body clearance profiles from clean PMX bind pose
     mesh.updateMatrixWorld(true);
-    this.initArmRigs();
-    this.dress = measureDress(mesh, this.boneMap.get('下半身'), this.leftArmRig);
+    this.leftArmRig = buildArmRig(mesh, this.boneMap, 1);
+    this.rightArmRig = buildArmRig(mesh, this.boneMap, -1);
+    this.spineBones = resolveSpineBones(this.boneMap);
+    this.bodyProfile = buildBodyClearanceProfile(mesh, this.boneMap, this.leftArmRig, size.y);
+    this.dress = this.bodyProfile.dress;
 
     this.sleeves = SleeveClothSolver.collect(mesh, this.boneMap);
     this.applyRelaxedStandingPose();
@@ -282,64 +244,29 @@ class PmxRig {
     adjust('左肩', 0, 0, -0.042);
     adjust('右肩', 0, 0, 0.042);
 
+    // Childhood hands have tighter finger skinning; soften base curl so expressive poses never over-curl.
+    const handScale = this.bodyProfile?.outfitKind === 'childhood' ? 0.70 : 1.0;
+
     // Graceful anime standing hand silhouette (index & pinky gently poised, middle & ring softly deeper curl)
     const curlSide = (side: '左' | '右') => {
       const s = side === '左' ? -1 : 1;
-      adjust(`${side}親指０`, 0.04, -s * 0.1, s * 0.2);
-      adjust(`${side}親指１`, 0.05, s * 0.01, -s * 0.06);
-      adjust(`${side}親指２`, -0.14, s * 0.22, s * 0.06);
+      adjust(`${side}親指０`, 0.04 * handScale, -s * 0.1 * handScale, s * 0.2 * handScale);
+      adjust(`${side}親指１`, 0.05 * handScale, s * 0.01 * handScale, -s * 0.06 * handScale);
+      adjust(`${side}親指２`, -0.14 * handScale, s * 0.22 * handScale, s * 0.06 * handScale);
       const fingers: Array<[string, number, number, number]> = [
         ['人指', 0.10, 0.56, 0.12],
-        ['中指', 0.16, 1.12, 0.16],
-        ['薬指', 0.24, 1.24, 0.18],
-        ['小指', -0.12, 0.72, 0.34]
+        ['中指', 0.16, 1.06, 0.16],
+        ['薬指', 0.22, 1.16, 0.18],
+        ['小指', -0.08, 0.68, 0.30]
       ];
       for (const [f, c1, c2, c3] of fingers) {
-        adjust(`${side}${f}１`, -0.03, s * 0.06, s * c1);
-        adjust(`${side}${f}２`, 0.03, s * 0.12, s * c2);
-        adjust(`${side}${f}３`, 0.01, s * 0.04, s * c3);
+        adjust(`${side}${f}１`, -0.03 * handScale, s * 0.06 * handScale, s * c1 * handScale);
+        adjust(`${side}${f}２`, 0.03 * handScale, s * 0.12 * handScale, s * c2 * handScale);
+        adjust(`${side}${f}３`, 0.01 * handScale, s * 0.04 * handScale, s * c3 * handScale);
       }
     };
     curlSide('左');
     curlSide('右');
-  }
-
-  private initArmRigs(): void {
-    const buildArm = (side: 1 | -1, upperName: string, elbowName: string, wristName: string): ArmRig | null => {
-      const upper = this.boneMap.get(upperName);
-      const elbow = this.boneMap.get(elbowName);
-      const wrist = this.boneMap.get(wristName);
-      if (!upper || !elbow || !wrist || !upper.parent) return null;
-
-      const sPos = new THREE.Vector3();
-      const ePos = new THREE.Vector3();
-      const wPos = new THREE.Vector3();
-      upper.getWorldPosition(sPos);
-      elbow.getWorldPosition(ePos);
-      wrist.getWorldPosition(wPos);
-
-      const parentQuat = new THREE.Quaternion();
-      upper.parent.getWorldQuaternion(parentQuat);
-      const invParent = parentQuat.clone().invert();
-
-      const uVecWorld = ePos.clone().sub(sPos);
-      const fVecWorld = wPos.clone().sub(ePos);
-      const upperLen = uVecWorld.length();
-      const lowerLen = fVecWorld.length();
-      if (upperLen < 0.01 || lowerLen < 0.01) return null;
-
-      const uDirRest = uVecWorld.clone().normalize().applyQuaternion(invParent).normalize();
-      const fDirRest = fVecWorld.clone().normalize().applyQuaternion(invParent).normalize();
-
-      // In PMX rest A-pose, the back of the elbow points toward -Z (away from camera/front)
-      const backLocal = new THREE.Vector3(0, 0, -1).applyQuaternion(invParent).normalize();
-      const bRest = backLocal.clone().addScaledVector(uDirRest, -backLocal.dot(uDirRest)).normalize();
-
-      return { side, upper, elbow, wrist, upperLen, lowerLen, uDirRest, fDirRest, bRest };
-    };
-
-    this.leftArmRig = buildArm(1, '左腕', '左ひじ', '左手首');
-    this.rightArmRig = buildArm(-1, '右腕', '右ひじ', '右手首');
   }
 
   private rebuildExpressionMapForModel(): void {
@@ -374,6 +301,149 @@ class PmxRig {
     this.activeExprPresets = next;
     this.activeManagedMorphs = ALL_MANAGED_NON_VOWEL_MORPHS.filter((m) => has(m));
   }
+
+  /**
+   * Drop 100% zero-delta no-op PMX morphs and offload non-core VMD-only morphs into a
+   * compact sparse delta table (~1.5 MiB vs ~300 MiB CPU + ~400 MiB WebGL DataArrayTexture).
+   * Any VMD-referenced morph is materialized losslessly on demand before clip creation.
+   */
+  private compactMorphTargets(mesh: THREE.SkinnedMesh): void {
+    this.sparseMorphs.clear();
+    const geom = mesh.geometry as THREE.BufferGeometry;
+    const dict = mesh.morphTargetDictionary;
+    const morphPositions = geom.morphAttributes?.position as THREE.BufferAttribute[] | undefined;
+    const posAttr = geom.attributes?.position as THREE.BufferAttribute | undefined;
+    if (!dict || !morphPositions || !posAttr || morphPositions.length === 0) {
+      this.totalMorphCount = dict ? Object.keys(dict).length : 0;
+      return;
+    }
+    if (geom.morphAttributes.normal || geom.morphAttributes.color) {
+      this.totalMorphCount = morphPositions.length;
+      return;
+    }
+
+    const basePos = posAttr.array;
+    const isRelative = Boolean(geom.morphTargetsRelative);
+    const entries = Object.entries(dict).sort((a, b) => a[1] - b[1]);
+    const keptAttrs: THREE.BufferAttribute[] = [];
+    const nextDict: Record<string, number> = {};
+    const pendingSparse: Array<{ name: string; attr: THREE.BufferAttribute; delta: SparseMorphDelta }> = [];
+
+    for (let ei = 0; ei < entries.length; ei++) {
+      const [name, oldIdx] = entries[ei];
+      const attr = morphPositions[oldIdx];
+      if (!attr) continue;
+      const arr = attr.array;
+      const len = Math.min(arr.length, basePos.length);
+
+      let moved = 0;
+      if (isRelative) {
+        for (let i = 0; i < len; i += 3) {
+          if (arr[i] !== 0 || arr[i + 1] !== 0 || arr[i + 2] !== 0) moved++;
+        }
+      } else {
+        for (let i = 0; i < len; i += 3) {
+          if (arr[i] !== basePos[i] || arr[i + 1] !== basePos[i + 1] || arr[i + 2] !== basePos[i + 2]) moved++;
+        }
+      }
+      if (moved === 0) continue;
+
+      if (CORE_MORPH_NAMES.has(name)) {
+        nextDict[name] = keptAttrs.length;
+        keptAttrs.push(attr);
+      } else {
+        const indices = new Uint32Array(moved);
+        const values = new Float32Array(moved * 3);
+        let k = 0;
+        if (isRelative) {
+          for (let i = 0; i < len; i += 3) {
+            if (arr[i] !== 0 || arr[i + 1] !== 0 || arr[i + 2] !== 0) {
+              indices[k] = i / 3;
+              const o = k * 3;
+              values[o] = arr[i];
+              values[o + 1] = arr[i + 1];
+              values[o + 2] = arr[i + 2];
+              k++;
+            }
+          }
+        } else {
+          for (let i = 0; i < len; i += 3) {
+            if (arr[i] !== basePos[i] || arr[i + 1] !== basePos[i + 1] || arr[i + 2] !== basePos[i + 2]) {
+              indices[k] = i / 3;
+              const o = k * 3;
+              values[o] = arr[i];
+              values[o + 1] = arr[i + 1];
+              values[o + 2] = arr[i + 2];
+              k++;
+            }
+          }
+        }
+        pendingSparse.push({ name, attr, delta: { indices, values } });
+      }
+    }
+
+    // Fallback for non-standard/synthetic test meshes that lack standard Japanese core morph names.
+    if (keptAttrs.length === 0 && pendingSparse.length > 0) {
+      for (const item of pendingSparse) {
+        nextDict[item.name] = keptAttrs.length;
+        keptAttrs.push(item.attr);
+      }
+    } else {
+      for (const item of pendingSparse) {
+        this.sparseMorphs.set(item.name, item.delta);
+      }
+    }
+
+    geom.morphAttributes.position = keptAttrs;
+    mesh.morphTargetDictionary = nextDict;
+    mesh.morphTargetInfluences = new Array(keptAttrs.length).fill(0);
+    this.totalMorphCount = keptAttrs.length + this.sparseMorphs.size;
+  }
+
+  protected materializeMorphs(names: Iterable<string>): number {
+    const mesh = this.mesh;
+    if (!mesh || this.sparseMorphs.size === 0) return 0;
+    const geom = mesh.geometry as THREE.BufferGeometry;
+    const posAttr = geom.attributes?.position as THREE.BufferAttribute | undefined;
+    const morphPositions = geom.morphAttributes?.position as THREE.BufferAttribute[] | undefined;
+    if (!posAttr || !morphPositions) return 0;
+
+    const basePos = posAttr.array;
+    const isRelative = Boolean(geom.morphTargetsRelative);
+    const dict = (mesh.morphTargetDictionary ??= {});
+    const influences = (mesh.morphTargetInfluences ??= []);
+    let added = 0;
+
+    for (const name of names) {
+      if (dict[name] !== undefined) continue;
+      const sparse = this.sparseMorphs.get(name);
+      if (!sparse) continue;
+      const arr = isRelative ? new Float32Array(basePos.length) : new Float32Array(basePos);
+      const { indices, values } = sparse;
+      for (let k = 0; k < indices.length; k++) {
+        const dst = indices[k] * 3;
+        const src = k * 3;
+        arr[dst] = values[src];
+        arr[dst + 1] = values[src + 1];
+        arr[dst + 2] = values[src + 2];
+      }
+      const idx = morphPositions.length;
+      morphPositions.push(new THREE.BufferAttribute(arr, 3));
+      dict[name] = idx;
+      this.morphDict[name] = idx;
+      influences.push(0);
+      this.sparseMorphs.delete(name);
+      added++;
+    }
+
+    if (added > 0) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (mat) mat.needsUpdate = true;
+      }
+    }
+    return added;
+  }
 }
 
 export class PmxPetViewer extends PmxRig {
@@ -399,12 +469,16 @@ export class PmxPetViewer extends PmxRig {
     this.onHover = callback;
   }
   private draw() {
-    this.outline.render(this.scene, this.camera);
+    if (this.renderStyle === 'classic') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.outline.render(this.scene, this.camera);
+    }
     const callback = this.onHover;
     if (!callback) return;
     this.onHover = undefined;
     const gl = this.renderer.getContext();
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const x = Math.floor((this.hoverX-rect.left)*gl.drawingBufferWidth/rect.width);
     const y = gl.drawingBufferHeight-1-Math.floor((this.hoverY-rect.top)*gl.drawingBufferHeight/rect.height);
     if (x<0 || y<0 || x>=gl.drawingBufferWidth || y>=gl.drawingBufferHeight) { callback(false); return; }
@@ -412,20 +486,191 @@ export class PmxPetViewer extends PmxRig {
     callback(this.pixel[3]>4);
   }
 
-  hitTest(x:number,y:number) {
-    if (!this.mesh || !this.isPointOverCharacter(x,y)) return false;
-    const rect = this.canvas.getBoundingClientRect();
-    this.ndc.set((x-rect.left)/rect.width*2-1, 1-(y-rect.top)/rect.height*2);
-    this.ray.setFromCamera(this.ndc,this.camera);
+  private cachedCanvasRect: { left: number; top: number; width: number; height: number } | null = null;
+  private screenBoundsScratch = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+
+  private getCanvasRect(): { left: number; top: number; width: number; height: number } {
+    if (this.cachedCanvasRect) return this.cachedCanvasRect;
+    if (typeof this.canvas?.getBoundingClientRect === 'function') {
+      const r = this.canvas.getBoundingClientRect();
+      this.cachedCanvasRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    } else {
+      this.cachedCanvasRect = {
+        left: 0,
+        top: 0,
+        width: Math.max(window.innerWidth || 1, 1),
+        height: Math.max(window.innerHeight || 1, 1)
+      };
+    }
+    return this.cachedCanvasRect;
+  }
+
+  private pickPointScratch = new THREE.Vector3();
+  private pickHeadScratch = new THREE.Vector3();
+  private headProjA = new THREE.Vector3();
+  private headProjB = new THREE.Vector3();
+
+  private static readonly PICK_FACE_DETAIL_RE = /^(kou|she|shetou|mei|jie|bai|bai2)\b|睫毛|眉|口/i;
+  private static readonly PICK_HEAD_ORNAMENT_RE = /环饰|发饰|头饰/;
+  private static readonly PICK_GLOSS_OVERLAY_RE = /\+\d*$/;
+  private static readonly PICK_DECAL_OVERLAY_RE = /^(emo|cheek)/i;
+
+  private isPickOverlayMaterial(mat: THREE.Material): boolean {
+    const n = (mat.name || '').trim();
+    return PmxPetViewer.PICK_GLOSS_OVERLAY_RE.test(n) || PmxPetViewer.PICK_DECAL_OVERLAY_RE.test(n);
+  }
+
+  private isHeadWeightedFace(face: THREE.Face | null | undefined): boolean {
+    if (!face || !this.mesh || !this.bodyProfile || this.bodyProfile.headSubtreeBones.size === 0) {
+      return false;
+    }
+    const geom = this.mesh.geometry;
+    const sIdx = geom.attributes.skinIndex;
+    const sW = geom.attributes.skinWeight;
+    if (!sIdx || !sW) return false;
+    const headBones = this.bodyProfile.headSubtreeBones;
+    const verts = [face.a, face.b, face.c];
+    let sum = 0;
+    for (let vi = 0; vi < 3; vi++) {
+      const idx = verts[vi];
+      for (let k = 0; k < 4; k++) {
+        const w = sW.getComponent(idx, k);
+        if (w > 0 && headBones.has(sIdx.getComponent(idx, k))) {
+          sum += w;
+        }
+      }
+    }
+    return sum / 3 >= 0.5;
+  }
+
+  private resolveHitZoneFromRay(
+    hit: THREE.Intersection<THREE.Object3D>,
+    allHits: THREE.Intersection<THREE.Object3D>[]
+  ): 'head' | 'face' | 'body' {
+    const mesh = this.mesh;
+    const profile = this.bodyProfile;
+    const headBone = profile?.headBone;
+    if (!mesh || !profile || !headBone || !profile.faceLocalBounds) {
+      return 'body';
+    }
+
+    headBone.updateWorldMatrix(true, false);
+    const pHead = this.pickHeadScratch.copy(hit.point);
+    headBone.worldToLocal(pHead);
+
+    const fb = profile.faceLocalBounds;
+    const chinY = fb.min.y;
+    const browY = profile.eyeLocalY + 0.12;
+    const faceHalfW = Math.max(0.5, (fb.max.x - fb.min.x) * 0.5);
+    const faceDepth = Math.max(0.1, fb.max.z - fb.min.z);
+    const faceFrontZ = fb.max.z - faceDepth * 0.45;
+
+    // Anything below the chin line belongs strictly to the body (neck, chest, collarbone, trailing hair).
+    if (pHead.y < chinY - 0.08) return 'body';
+
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const mat = mats[hit.face?.materialIndex ?? 0];
+    const mName = (mat?.name || '').trim();
+    const headWeighted = this.isHeadWeightedFace(hit.face);
+
+    // Synthetic/unnamed materials (e.g. stripped unit-test meshes) fall back to head-bone local bounds.
+    if (!mName) {
+      if (!headWeighted) return 'body';
+      if (pHead.y >= browY) return 'head';
+      if (Math.abs(pHead.x) <= faceHalfW * 1.15 && pHead.z >= faceFrontZ - 0.15) return 'face';
+      return 'body';
+    }
+
+    const cat = ((mat as { userData?: { __animeCat?: string } })?.userData?.__animeCat) || classifyMaterial(mName);
+    const isFaceDetail = PmxPetViewer.PICK_FACE_DETAIL_RE.test(mName);
+
+    // 1. Face skin, eyes, eyebrows, eyelashes, mouth & sclera (including childhood kou/shetou/bai).
+    if (cat === 'face' || cat === 'eye' || isFaceDetail) {
+      return Math.abs(pHead.x) <= faceHalfW * 1.25 ? 'face' : 'body';
+    }
+
+    // 2. Halo & head ornaments (plus combat hairpin weighted to Bone_Piao001_L while sharing 上半身).
+    if (PmxPetViewer.PICK_HEAD_ORNAMENT_RE.test(mName)) {
+      return 'head';
+    }
+    if (headWeighted && pHead.y >= browY - 0.05 && cat !== 'skin') {
+      return 'head';
+    }
+
+    // 3. Hair: above brow line is head; wispy bangs directly in front of face/eye hits are face; trailing locks are body.
+    if (cat === 'hair') {
+      if (pHead.y >= browY) return 'head';
+      const overFrontFace =
+        pHead.y >= chinY - 0.05 &&
+        Math.abs(pHead.x) <= faceHalfW * 1.05 &&
+        pHead.z >= faceFrontZ;
+      if (overFrontFace) {
+        const hitIndex = allHits.indexOf(hit);
+        for (let i = hitIndex + 1; i < allHits.length; i++) {
+          const next = allHits[i];
+          const nextMat = mats[next.face?.materialIndex ?? 0];
+          if (!nextMat || !nextMat.visible || nextMat.opacity <= 0.01 || this.isPickOverlayMaterial(nextMat)) continue;
+          const nextName = (nextMat.name || '').trim();
+          const nextCat = ((nextMat as { userData?: { __animeCat?: string } })?.userData?.__animeCat) || classifyMaterial(nextName);
+          if (nextCat === 'face' || nextCat === 'eye' || PmxPetViewer.PICK_FACE_DETAIL_RE.test(nextName)) {
+            const pNext = this.pickPointScratch.copy(next.point);
+            headBone.worldToLocal(pNext);
+            if (pNext.y >= chinY - 0.08) return 'face';
+          }
+          break;
+        }
+      }
+      return 'body';
+    }
+
+    return 'body';
+  }
+
+  private pickCharacter(x: number, y: number): { zone: 'head' | 'face' | 'body'; distance: number } | null {
+    if (!this.mesh || !this.isPointOverCharacter(x, y)) return null;
+    const rect = this.getCanvasRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.ndc.set((x - rect.left) / rect.width * 2 - 1, 1 - (y - rect.top) / rect.height * 2);
+    this.ray.setFromCamera(this.ndc, this.camera);
     // SkinnedMesh caches its first bounding sphere. Refresh it from the current
     // pose envelope in local space so moving sleeves remain selectable.
     if (!this.mesh.boundingSphere) this.mesh.boundingSphere = new THREE.Sphere();
-    this.frameBounds.getBoundingSphere(this.mesh.boundingSphere);
+    const bounds = this.frameBounds.isEmpty() ? this.restBounds : this.frameBounds;
+    bounds.getBoundingSphere(this.mesh.boundingSphere);
     this.mesh.boundingSphere.center.sub(this.mesh.position);
-    return this.ray.intersectObject(this.mesh,false).some(hit => {
-      const mat = Array.isArray(this.mesh!.material) ? this.mesh!.material[hit.face?.materialIndex ?? 0] : this.mesh!.material;
-      return mat?.visible && mat.opacity > .01;
-    });
+
+    const hits = this.ray.intersectObject(this.mesh, false);
+    if (hits.length === 0) return null;
+
+    const mats = Array.isArray(this.mesh.material) ? this.mesh.material : [this.mesh.material];
+    let fallbackHit: THREE.Intersection<THREE.Object3D> | null = null;
+    let chosenHit: THREE.Intersection<THREE.Object3D> | null = null;
+
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i];
+      const mat = mats[hit.face?.materialIndex ?? 0];
+      if (!mat || !mat.visible || mat.opacity <= 0.01) continue;
+      if (this.isPickOverlayMaterial(mat)) continue;
+      const mName = (mat.name || '').trim();
+      const isInteractiveSolid = mat.opacity >= 0.95 || PmxPetViewer.PICK_FACE_DETAIL_RE.test(mName);
+      if (isInteractiveSolid) {
+        chosenHit = hit;
+        break;
+      }
+      if (!fallbackHit) fallbackHit = hit;
+    }
+
+    const finalHit = chosenHit ?? fallbackHit;
+    if (!finalHit) return null;
+
+    return {
+      zone: this.resolveHitZoneFromRay(finalHit, hits),
+      distance: finalHit.distance
+    };
+  }
+
+  hitTest(x:number,y:number) {
+    return this.pickCharacter(x, y) !== null;
   }
 
   private updateRatio(now:number) {
@@ -453,8 +698,27 @@ export class PmxPetViewer extends PmxRig {
   private vmdHelper: MMDAnimationHelper | null = null;
   private ikControlledBones = new Set<string>(['左足', '右足', '左ひざ', '右ひざ', '左足首', '右足首']);
 
-  private smoothLeftArm: ArmPoseTarget = { tx: 0.295, ty: -0.87, tz: 0.075, px: 0.08, py: -0.22, pz: -0.97, twist: 0.14, wx: 0.025, wy: 0.09, wz: 0.17 };
-  private smoothRightArm: ArmPoseTarget = { tx: -0.295, ty: -0.87, tz: 0.075, px: -0.08, py: -0.22, pz: -0.97, twist: -0.14, wx: 0.025, wy: -0.09, wz: -0.17 };
+  private armSolver = new ArmBiomechanicsSolver();
+  private idleMotionScheduler = new IdleMotionScheduler(0);
+  private activeStretchVariant: StretchVariant = 'A';
+  private clavicleDeltaL: ClavicleDelta = { x: 0, y: 0, z: 0 };
+  private clavicleDeltaR: ClavicleDelta = { x: 0, y: 0, z: 0 };
+  private smoothSleeveLift = 0;
+
+  private smoothLeftArm: ArmPoseTarget = {
+    tx: 0.295, ty: -0.87, tz: 0.075,
+    px: 0.08, py: -0.22, pz: -0.97,
+    forearmRoll: 0.14, twist: 0,
+    wx: 0.025, wy: 0.09, wz: 0.17,
+    torsoSpace: 0.55, clavicleWeight: 0
+  };
+  private smoothRightArm: ArmPoseTarget = {
+    tx: -0.295, ty: -0.87, tz: 0.075,
+    px: -0.08, py: -0.22, pz: -0.97,
+    forearmRoll: -0.14, twist: 0,
+    wx: 0.025, wy: -0.09, wz: -0.17,
+    torsoSpace: 0.55, clavicleWeight: 0
+  };
 
   private musicBeat = 0;
   private musicEnergy = 0;
@@ -467,6 +731,8 @@ export class PmxPetViewer extends PmxRig {
   private vmdPropCache = new Map<string, { mesh: THREE.SkinnedMesh; restPos: Map<string, THREE.Vector3>; restQuat: Map<string, THREE.Quaternion> }>();
   private vmdPropClipCache = new Map<string, THREE.AnimationClip>();
   private vmdAudio: HTMLAudioElement | null = null;
+  private vmdFadingAudio: HTMLAudioElement | null = null;
+  private vmdFadeTimer: number | null = null;
   private vmdVolume = 0.85;
   private gameMode = false;
   private vmdExitQuats: Map<string, THREE.Quaternion> | null = null;
@@ -479,10 +745,12 @@ export class PmxPetViewer extends PmxRig {
   private vmdTimeLeft = 0;
   private vmdFiles: VmdFileEntry[] = [];
   private vmdLoading = false;
+  private vmdLoadGen = 0;
   private onVmdStateChange?: (playingName: string | null) => void;
 
   private viewMode: ViewMode = 'full';
   private viewTransition = 0;
+  private renderStyle: RenderStyleId = 'enhanced';
 
   private projVec = new THREE.Vector3();
   private cameraTargetPos = new THREE.Vector3(0, 10, 26);
@@ -517,18 +785,88 @@ export class PmxPetViewer extends PmxRig {
   private autoBehavior = true;
   private idleStance: IdleStance = 'relaxedL';
   private stanceWeights: Record<IdleStance, number> = { relaxedL: 1, relaxedR: 0, attentive: 0, gentleSway: 0 };
-  private smoothRightWorldBlend = 0;
   private nextStanceIn = 14;
   private activeMotion: MotionId = 'none';
   private motionElapsed = 0;
   private motionDuration = 1;
-  private nextAutoActionIn = 9;
   private tempExpression: ExpressionId | null = null;
   private tempExprRemaining = 0;
   private nextTempExprIn = 14;
 
-  // Smoothed bone offset accumulator
+  // Smoothed bone offset accumulator & zero-allocation per-frame target scratch
   private smoothOffsets = new Map<string, { x: number; y: number; z: number }>();
+  private targetBuffer = new Map<string, { x: number; y: number; z: number; stamp: number }>();
+  private targetStamp = 0;
+  private managedBoneNames: string[] = [];
+  private managedBoneSet = new Set<string>();
+  private leftArmTargetScratch: ArmPoseTarget = {
+    tx: 0.295, ty: -0.87, tz: 0.075,
+    px: 0.08, py: -0.22, pz: -0.97,
+    forearmRoll: 0.14, twist: 0,
+    wx: 0.025, wy: 0.09, wz: 0.17,
+    torsoSpace: 0.55, clavicleWeight: 0
+  };
+  private rightArmTargetScratch: ArmPoseTarget = {
+    tx: -0.295, ty: -0.87, tz: 0.075,
+    px: -0.08, py: -0.22, pz: -0.97,
+    forearmRoll: -0.14, twist: 0,
+    wx: 0.025, wy: -0.09, wz: -0.17,
+    torsoSpace: 0.55, clavicleWeight: 0
+  };
+  private talkCurlsScratch: [number, number, number, number] = [0, 0, 0, 0];
+
+  private readonly addTargetBound = (bone: string, x: number, y: number, z: number): void => {
+    let entry = this.targetBuffer.get(bone);
+    if (!entry) {
+      entry = { x, y, z, stamp: this.targetStamp };
+      this.targetBuffer.set(bone, entry);
+    } else if (entry.stamp !== this.targetStamp) {
+      entry.x = x;
+      entry.y = y;
+      entry.z = z;
+      entry.stamp = this.targetStamp;
+    } else {
+      entry.x += x;
+      entry.y += y;
+      entry.z += z;
+    }
+    if (!this.managedBoneSet.has(bone)) {
+      this.managedBoneSet.add(bone);
+      this.managedBoneNames.push(bone);
+    }
+  };
+
+  private readonly applyHandPoseBound = (
+    side: '左' | '右',
+    weight: number,
+    curls: readonly [number, number, number, number],
+    thumb: readonly [number, number, number] = DEFAULT_HAND_THUMB,
+    splay = 0,
+    jointRatio: readonly [number, number, number] = DEFAULT_JOINT_RATIO,
+    cascadeWeights?: readonly [number, number, number, number]
+  ): void => {
+    if (weight <= 0.001) return;
+    const isLeft = side === '左';
+    const s = isLeft ? -1 : 1;
+    this.addTargetBound(isLeft ? '左親指０' : '右親指０', thumb[0] * 0.55 * weight, -s * thumb[1] * 0.6 * weight, s * thumb[2] * 0.45 * weight);
+    this.addTargetBound(isLeft ? '左親指１' : '右親指１', thumb[0] * weight, -s * thumb[1] * weight, s * thumb[2] * weight);
+    this.addTargetBound(isLeft ? '左親指２' : '右親指２', 0, 0, s * thumb[2] * 0.85 * weight);
+    const bones = isLeft ? LEFT_FINGER_BONES : RIGHT_FINGER_BONES;
+    for (let fi = 0; fi < 4; fi++) {
+      const fBones = bones[fi];
+      const fw = (cascadeWeights ? cascadeWeights[fi] : 1) * weight;
+      const c = curls[fi] * fw;
+      this.addTargetBound(fBones[0], 0, s * SPLAY_BIAS[fi] * splay * fw, s * c * jointRatio[0]);
+      // Open gestures release the existing PIP curl proportionally. A flat
+      // angular offset leaves the middle and ring fingers hooked.
+      const pip = fBones[1];
+      const release = THREE.MathUtils.clamp(-c * 6, 0, 1);
+      const pipCurl = s * c * jointRatio[1];
+      const restCurl = this.restEuler.get(pip)?.z ?? 0;
+      this.addTargetBound(pip, 0, 0, THREE.MathUtils.lerp(pipCurl, -restCurl * .82, release));
+      this.addTargetBound(fBones[2], 0, 0, s * c * jointRatio[2]);
+    }
+  };
 
   // Blinking
   private nextBlinkIn = 2.4;
@@ -562,6 +900,9 @@ export class PmxPetViewer extends PmxRig {
 
   // Expression blending
   private currentExpression: ExpressionId = 'normal';
+  private externalExprRestore: ExpressionId | null = null;
+  private externalExprDeadline = 0;
+  private externalExprRemaining = 0;
   private morphWeights = new Map<string, number>();
   private morphSprings = new Map<string, Pursuit>();
 
@@ -583,19 +924,22 @@ export class PmxPetViewer extends PmxRig {
     const manager = new THREE.LoadingManager();
     manager.addHandler(/\.tga$/i, new TGALoader(manager));
     this.loader = new MMDLoader(manager);
+    this.optimizeMmdLoader(this.loader);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
       antialias: true,
       premultipliedAlpha: false,
-      powerPreference: 'high-performance'
+      powerPreference: 'default'
     });
     this.updateRatio(performance.now());
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.outline = new OutlineEffect(this.renderer, {
       defaultThickness: 0.00058,
       defaultColor: [0.32, 0.16, 0.22],
@@ -614,8 +958,22 @@ export class PmxPetViewer extends PmxRig {
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xfffbf6, LIGHT.key);
-    this.keyLight.position.set(8, 18, 16);
+    this.keyLight.position.set(8, 24.5, 16);
+    this.keyLight.target.position.set(0, 10.5, 0);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.intensity = 0.50;
+    this.keyLight.shadow.bias = -0.0006;
+    this.keyLight.shadow.normalBias = 0.055;
+    this.keyLight.shadow.camera.left = -8.5;
+    this.keyLight.shadow.camera.right = 8.5;
+    this.keyLight.shadow.camera.top = 12.0;
+    this.keyLight.shadow.camera.bottom = -12.0;
+    this.keyLight.shadow.camera.near = 5;
+    this.keyLight.shadow.camera.far = 42;
+    this.keyLight.shadow.camera.updateProjectionMatrix();
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0xffe8f4, LIGHT.rim);
     this.rimLight.position.set(-10, 14, -12);
@@ -642,9 +1000,118 @@ export class PmxPetViewer extends PmxRig {
 
   private onResize = () => { this.scheduler.resize(performance.now()); this.resize(); };
 
+  private optimizeMmdLoader(loader: MMDLoader): void {
+    const mb = (loader as unknown as {
+      meshBuilder?: {
+        materialBuilder?: {
+          resourcePath: string;
+          _checkImageTransparency?: () => void;
+          _loadTexture?: (
+            filePath: string,
+            textures: Record<string, THREE.Texture>,
+            params?: { isToonTexture?: boolean; isDefaultToonTexture?: boolean },
+            onProgress?: unknown,
+            onError?: unknown
+          ) => THREE.Texture;
+          _getRotatedImage?: (image: CanvasImageSource & { width: number; height: number }) => ImageData;
+        };
+      };
+    }).meshBuilder?.materialBuilder;
+    if (!mb) return;
+
+    // Three.js r170 MMDLoader._checkImageTransparency allocates a new full-size GPU 2D canvas
+    // and 16MB ImageData per opaque material group solely to set an unread expando `texture.transparent`.
+    mb._checkImageTransparency = () => {};
+
+    if (typeof mb._loadTexture === 'function') {
+      const origLoadTexture = mb._loadTexture.bind(mb);
+      mb._loadTexture = function (
+        filePath: string,
+        textures: Record<string, THREE.Texture>,
+        params?: { isToonTexture?: boolean; isDefaultToonTexture?: boolean },
+        onProgress?: unknown,
+        onError?: unknown
+      ) {
+        if (!params?.isDefaultToonTexture && typeof filePath === 'string') {
+          const kind = params?.isToonTexture ? 'toon' : 'map';
+          const normalizedKey = `__ci__:${kind}:${(this.resourcePath + filePath).replace(/\\/g, '/').toLowerCase()}`;
+          if (textures[normalizedKey] !== undefined) {
+            return textures[normalizedKey];
+          }
+          const tex = origLoadTexture(filePath, textures, params, onProgress, onError);
+          textures[normalizedKey] = tex;
+          return tex;
+        }
+        return origLoadTexture(filePath, textures, params, onProgress, onError);
+      };
+    }
+
+    if (typeof document !== 'undefined' && typeof mb._getRotatedImage === 'function') {
+      let toonCanvas: HTMLCanvasElement | null = null;
+      let toonCtx: CanvasRenderingContext2D | null = null;
+      mb._getRotatedImage = (image: CanvasImageSource & { width: number; height: number }) => {
+        if (!toonCanvas) {
+          toonCanvas = document.createElement('canvas');
+          toonCtx = toonCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        const width = image.width;
+        const height = image.height;
+        toonCanvas.width = width;
+        toonCanvas.height = height;
+        const ctx = toonCtx!;
+        ctx.clearRect(0, 0, width, height);
+        ctx.save();
+        ctx.translate(width / 2.0, height / 2.0);
+        ctx.rotate(0.5 * Math.PI);
+        ctx.translate(-width / 2.0, -height / 2.0);
+        ctx.drawImage(image, 0, 0);
+        ctx.restore();
+        const data = ctx.getImageData(0, 0, width, height);
+        toonCanvas.width = 0;
+        toonCanvas.height = 0;
+        return data;
+      };
+    }
+  }
+
+  private getAnimationLoader(): MMDLoader {
+    if (!this.animationLoader) {
+      const loader = new MMDLoader();
+      this.optimizeMmdLoader(loader);
+      const ab = (loader as unknown as {
+        animationBuilder?: {
+          buildMorphAnimation?: (
+            vmd: { metadata?: { morphCount?: number }; morphs?: Array<{ morphName: string; weight: number }> },
+            targetMesh: THREE.SkinnedMesh
+          ) => THREE.AnimationClip;
+        };
+      }).animationBuilder;
+      if (ab && typeof ab.buildMorphAnimation === 'function') {
+        const origBuildMorph = ab.buildMorphAnimation.bind(ab);
+        ab.buildMorphAnimation = (vmd, targetMesh) => {
+          if (targetMesh === this.mesh && vmd?.morphs && this.sparseMorphs.size > 0) {
+            const needed = new Set<string>();
+            const count = vmd.metadata?.morphCount ?? vmd.morphs.length;
+            for (let i = 0; i < count; i++) {
+              const m = vmd.morphs[i];
+              if (m && m.weight > 0 && this.sparseMorphs.has(m.morphName)) {
+                needed.add(m.morphName);
+              }
+            }
+            if (needed.size > 0) this.materializeMorphs(needed);
+          }
+          return origBuildMorph(vmd, targetMesh);
+        };
+      }
+      this.animationLoader = loader;
+    }
+    return this.animationLoader;
+  }
+
   public resize(): void {
     const w = Math.max(window.innerWidth, 1);
     const h = Math.max(window.innerHeight, 1);
+    this.cachedCanvasRect = null;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     if (this.rendering) { this.updateRatio(performance.now()); this.renderer.setSize(w, h, false); }
@@ -659,6 +1126,7 @@ export class PmxPetViewer extends PmxRig {
         const rig = new PmxRig();
         rig.initialize(mesh);
         enhancePmxMaterials(mesh, this.materialUniforms, this.renderer.capabilities.getMaxAnisotropy());
+        applyRenderStyleToMesh(mesh, this.renderStyle);
         // Compile against the existing lights without adding the candidate to the visible scene.
         if (this.rendering && this.renderer.compileAsync) {
           await this.renderer.compileAsync(mesh,this.camera,this.scene);
@@ -672,13 +1140,23 @@ export class PmxPetViewer extends PmxRig {
   commitPmx() {
     const next = this.outfits.take();
     if (!next) return;
-    this.stopVmd();
+    this.vmdLoadGen++;
+    this.stopVmd(true, false);
     this.vmdClipCache.clear();
     this.morphWeights.clear();
     this.morphSprings.clear();
+    this.smoothVowelA = 0;
+    this.smoothVowelI = 0;
+    this.smoothVowelU = 0;
+    this.smoothVowelO = 0;
+    this.tempExpression = null;
+    this.tempExprRemaining = 0;
+    this.nextTempExprIn = 12 + Math.random() * 14;
+    this.cachedCanvasRect = null;
     const old = this.resources;
     Object.assign(this,next);
     this.modelGroup.add(this.mesh!);
+    this.updateShadowFrustum();
     this.snapCamera = true;
     this.frameModel(0);
     old?.dispose(this.resources);
@@ -688,15 +1166,22 @@ export class PmxPetViewer extends PmxRig {
   async loadPmx(winPath:string) {
     await this.preparePmx(winPath);
     this.commitPmx();
-    return {morphCount:Object.keys(this.morphDict).length,boneCount:this.boneMap.size};
+    return {
+      morphCount: this.totalMorphCount || Object.keys(this.morphDict).length,
+      boneCount: this.boneMap.size
+    };
   }
 
   public setAutoBehavior(enabled: boolean): void {
+    const wasEnabled = this.autoBehavior;
     this.autoBehavior = enabled;
     if (!enabled) {
       this.tempExpression = null;
       this.tempExprRemaining = 0;
       this.idleStance = 'relaxedL';
+    } else if (!wasEnabled) {
+      // Reschedule from current monotonic elapsed time so re-enabling never fires immediately.
+      this.idleMotionScheduler.scheduleNext(this.elapsed, 12, 22);
     }
   }
 
@@ -725,13 +1210,15 @@ export class PmxPetViewer extends PmxRig {
   public async playVmd(winPath: string, displayName?: string, maxDurationSec = 18): Promise<boolean> {
     if (!this.mesh || !this.mixer || this.vmdLoading) return false;
     const owner = this.mesh;
+    const gen = ++this.vmdLoadGen;
     this.vmdLoading = true;
     try {
+      const animLoader = this.getAnimationLoader();
       let clip = this.vmdClipCache.get(winPath);
       if (!clip) {
         const url = windowsPathToPetUrl(winPath);
         clip = await new Promise<THREE.AnimationClip>((resolve, reject) => {
-          (this.animationLoader ??= new MMDLoader()).loadAnimation(
+          animLoader.loadAnimation(
             url,
             this.mesh!,
             (loaded) => resolve(loaded as THREE.AnimationClip),
@@ -739,7 +1226,7 @@ export class PmxPetViewer extends PmxRig {
             (err) => reject(err)
           );
         });
-        if (this.mesh !== owner) return false;
+        if (this.mesh !== owner || gen !== this.vmdLoadGen) return false;
         this.vmdClipCache.set(winPath, clip);
       }
 
@@ -753,14 +1240,17 @@ export class PmxPetViewer extends PmxRig {
           if (!propEntry) {
             const propUrl = windowsPathToPetUrl(entry.propPmxPath);
             const loadedProp = await new Promise<THREE.SkinnedMesh>((resolve, reject) => {
-              (this.animationLoader ??= new MMDLoader()).load(
+              animLoader.load(
                 propUrl,
                 (m) => resolve(m),
                 undefined,
                 (err) => reject(err)
               );
             });
-            if (this.mesh !== owner) return false;
+            if (this.mesh !== owner || gen !== this.vmdLoadGen) {
+              new ModelResources(loadedProp).dispose();
+              return false;
+            }
             const mats = Array.isArray(loadedProp.material) ? loadedProp.material : [loadedProp.material];
             for (const mat of mats) {
               if (!mat) continue;
@@ -786,7 +1276,7 @@ export class PmxPetViewer extends PmxRig {
           if (!propClip) {
             const propVmdUrl = windowsPathToPetUrl(entry.propVmdPath);
             propClip = await new Promise<THREE.AnimationClip>((resolve, reject) => {
-              (this.animationLoader ??= new MMDLoader()).loadAnimation(
+              animLoader.loadAnimation(
                 propVmdUrl,
                 propEntry!.mesh,
                 (loaded) => resolve(loaded as THREE.AnimationClip),
@@ -794,7 +1284,7 @@ export class PmxPetViewer extends PmxRig {
                 (err) => reject(err)
               );
             });
-            if (this.mesh !== owner) return false;
+            if (this.mesh !== owner || gen !== this.vmdLoadGen) return false;
             this.vmdPropClipCache.set(propKey, propClip);
           }
         } catch (propErr) {
@@ -804,7 +1294,9 @@ export class PmxPetViewer extends PmxRig {
         }
       }
 
-      this.stopVmd(true);
+      if (this.mesh !== owner || gen !== this.vmdLoadGen) return false;
+
+      this.stopVmd(true, false);
       this.activeMotion = 'none';
 
       // Restore clean model rest pose before handing off to official MMDAnimationHelper
@@ -872,7 +1364,24 @@ export class PmxPetViewer extends PmxRig {
     }
   }
 
-  public stopVmd(silent = false): void {
+  private clearVmdAudioFade(): void {
+    if (this.vmdFadeTimer !== null) {
+      clearInterval(this.vmdFadeTimer);
+      this.vmdFadeTimer = null;
+    }
+    if (this.vmdFadingAudio) {
+      try {
+        this.vmdFadingAudio.pause();
+        this.vmdFadingAudio.src = '';
+      } catch {
+        // ignore
+      }
+      this.vmdFadingAudio = null;
+    }
+  }
+
+  public stopVmd(silent = false, invalidatePending = true): void {
+    if (invalidatePending) this.vmdLoadGen++;
     const wasActive = this.vmdActive;
 
     // Capture full live bone & morph snapshot BEFORE tearing down VMD so we can SLERP smoothly back to idle
@@ -897,13 +1406,15 @@ export class PmxPetViewer extends PmxRig {
       this.vmdExitElapsed = 0;
     }
 
+    this.clearVmdAudioFade();
     if (this.vmdAudio) {
       const fadingAudio = this.vmdAudio;
       this.vmdAudio = null;
       if (wasActive && !silent && !fadingAudio.paused) {
         const startVol = fadingAudio.volume;
         let step = 0;
-        const fadeTimer = window.setInterval(() => {
+        this.vmdFadingAudio = fadingAudio;
+        this.vmdFadeTimer = window.setInterval(() => {
           step++;
           const ratio = Math.max(0, 1 - step / 8);
           try {
@@ -912,13 +1423,7 @@ export class PmxPetViewer extends PmxRig {
             // ignore
           }
           if (step >= 8) {
-            window.clearInterval(fadeTimer);
-            try {
-              fadingAudio.pause();
-              fadingAudio.src = '';
-            } catch {
-              // ignore
-            }
+            this.clearVmdAudioFade();
           }
         }, 35);
       } else {
@@ -970,120 +1475,14 @@ export class PmxPetViewer extends PmxRig {
       }
     }
     this.smoothOffsets.clear();
+    this.managedBoneSet.clear();
+    this.managedBoneNames.length = 0;
+    this.targetBuffer.clear();
 
     if (wasActive && !silent) {
       this.scheduler.wake(performance.now());
       this.onVmdStateChange?.(null);
     }
-  }
-
-  private solveArmIK(rig: ArmRig | null, target: ArmPoseTarget, overrideWorldTarget?: THREE.Vector3): void {
-    if (!rig || !rig.upper.parent) return;
-
-    const L1 = rig.upperLen;
-    const L2 = rig.lowerLen;
-    const armLen = L1 + L2;
-
-    const sPos = this.vectors[0];
-    rig.upper.getWorldPosition(sPos);
-
-    const parentWorldQuat = this.quats[0];
-    rig.upper.parent.getWorldQuaternion(parentWorldQuat);
-    const invParent = this.quats[6].copy(parentWorldQuat).invert();
-
-    // Desired wrist world position
-    const targetWorld = overrideWorldTarget
-      ? this.vectors[5].copy(overrideWorldTarget)
-      : this.vectors[2].set(
-          sPos.x + target.tx * armLen,
-          sPos.y + target.ty * armLen,
-          sPos.z + target.tz * armLen
-        );
-
-    const dress = this.dress;
-    let lift = 0;
-    if (dress && !overrideWorldTarget && target.ty < -.3) {
-      // Sample below the wrist to include curled fingertips. Work relative to
-      // the moving pelvis so a weight shift cannot pull one side into the hem.
-      const {hip, rows, step, top} = dress;
-      const origin = hip.getWorldPosition(this.vectors[18]);
-      const side = rig.side;
-      const depth = THREE.MathUtils.clamp((top + origin.y - targetWorld.y + armLen * .18) / step, 0, rows.length - 1.001);
-      const i = Math.floor(depth);
-      const width = THREE.MathUtils.lerp(rows[i].x, rows[i+1].x, depth-i);
-      const front = THREE.MathUtils.lerp(rows[i].z, rows[i+1].z, depth-i);
-      // As the hands come together, route them around the front instead.
-      const clasp = (1 - THREE.MathUtils.smoothstep(side * target.tx, -.1, .12))
-        * THREE.MathUtils.smoothstep(-target.ty, .3, .45);
-      const low = THREE.MathUtils.smoothstep(-target.ty, .32, .65);
-      const reach = (targetWorld.x-origin.x)*side;
-      // Smooth positive part avoids a kink as the palm enters the margin.
-      const deficit = width + armLen * .067 - reach;
-      const extra = .5 * (deficit + Math.hypot(deficit, armLen * .034)) * low * (1-clasp);
-      lift = extra/armLen;
-      targetWorld.x += side * extra;
-      targetWorld.z += extra*.36 + clasp * Math.max(0, origin.z + front + armLen*.18 - targetWorld.z);
-      const horizontal = (targetWorld.x-sPos.x)**2 + (targetWorld.z-sPos.z)**2;
-      // Preserve a soft elbow bend even at maximum walking reach.
-      const floor = sPos.y - Math.sqrt(Math.max(0, (.965*armLen)**2-horizontal));
-      targetWorld.y += extra * .24;
-      targetWorld.y += Math.max(0, floor-targetWorld.y) * THREE.MathUtils.smoothstep(lift, 0, .04);
-    }
-    const dVec = this.vectors[6].copy(targetWorld).sub(sPos);
-    const minDist = Math.abs(L1 - L2) + 0.08 * armLen;
-    const maxDist = armLen * 0.985;
-    const rawDist = dVec.length();
-    const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
-    const dir = rawDist > 1e-4 ? dVec.normalize() : this.vectors[3].set(0, -1, 0);
-
-    // Law of cosines for exact elbow bend angle
-    const cosAngle1 = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
-    const sinAngle1 = Math.sqrt(Math.max(0, 1 - cosAngle1 * cosAngle1));
-
-    const poleWorld = this.vectors[4].set(target.px-rig.side*lift*.35, target.py, target.pz);
-    if (poleWorld.lengthSq() < 1e-5) poleWorld.set(rig.side * 0.35, -0.35, -0.87);
-    poleWorld.normalize();
-
-    const bendDir = this.vectors[7].copy(poleWorld).addScaledVector(dir, -poleWorld.dot(dir));
-    if (bendDir.lengthSq() < 1e-5) {
-      bendDir.set(0, 0, -1).addScaledVector(dir, -dir.z);
-    }
-    bendDir.normalize();
-
-    // Exact world elbow position & segment directions
-    const ePos = this.vectors[8].copy(sPos)
-      .addScaledVector(dir, L1 * cosAngle1)
-      .addScaledVector(bendDir, L1 * sinAngle1);
-    const uWorld = this.vectors[9].copy(ePos).sub(sPos).normalize();
-    const fWorld = this.vectors[10].copy(sPos).addScaledVector(dir, d).sub(ePos).normalize();
-
-    // 1. Upper-arm quaternion: swing uDirRest -> uLocal, then twist so back-of-elbow aligns with bendDir
-    const uLocal = this.vectors[11].copy(uWorld).applyQuaternion(invParent).normalize();
-    const poleLocal = this.vectors[12].copy(bendDir).applyQuaternion(invParent).normalize();
-
-    const qSwing = this.quats[1].setFromUnitVectors(rig.uDirRest, uLocal);
-    const bLanded = this.vectors[13].copy(rig.bRest).applyQuaternion(qSwing);
-    bLanded.addScaledVector(uLocal, -bLanded.dot(uLocal)).normalize();
-
-    const bTarget = this.vectors[14].copy(poleLocal).addScaledVector(uLocal, -poleLocal.dot(uLocal));
-    if (bTarget.lengthSq() > 1e-5) {
-      bTarget.normalize();
-      const cross = this.vectors[1].crossVectors(bLanded, bTarget);
-      const twistAngle = Math.atan2(cross.dot(uLocal), THREE.MathUtils.clamp(bLanded.dot(bTarget), -1, 1));
-      const qTwist = this.quats[2].setFromAxisAngle(uLocal, twistAngle + target.twist);
-      rig.upper.quaternion.copy(qTwist).multiply(qSwing).normalize();
-    } else {
-      rig.upper.quaternion.copy(qSwing).normalize();
-    }
-
-    // 2. Elbow quaternion: rotate rest forearm direction cleanly to desired forearm direction
-    const elbowParentWorld = this.quats[7].copy(parentWorldQuat).multiply(rig.upper.quaternion);
-    const invElbowParent = elbowParentWorld.invert();
-    const fLocal = this.vectors[15].copy(fWorld).applyQuaternion(invElbowParent).normalize();
-    rig.elbow.quaternion.setFromUnitVectors(rig.fDirRest, fLocal).normalize();
-
-    // 3. Wrist subtle orientation
-    rig.wrist.rotation.set(target.wx, target.wy, target.wz-rig.side*lift*.45);
   }
 
   public setViewMode(mode: ViewMode): void {
@@ -1101,10 +1500,26 @@ export class PmxPetViewer extends PmxRig {
   private frameModel(dt: number, motionEnergy = 0): void {
     if (!this.measurePose) return;
     // Both procedural IK and VMD poses must settle before the skinned envelope is measured.
-    const lift = this.sleeves.length ? THREE.MathUtils.smoothstep(this.smoothLeftArm.ty,-.92,-.67) : 0;
+    let rawLift = 0;
+    if (this.sleeves.length) {
+      let tyNorm = this.smoothLeftArm.ty;
+      if (this.leftArmRig) {
+        const sPos = this.leftArmRig.upper.getWorldPosition(this.vectors[0]);
+        const wPos = this.leftArmRig.wrist.getWorldPosition(this.vectors[1]);
+        const armLen = Math.max(1e-4, this.leftArmRig.upperLen + this.leftArmRig.lowerLen);
+        tyNorm = Math.max(tyNorm, (wPos.y - sPos.y) / armLen);
+      }
+      rawLift = THREE.MathUtils.smoothstep(tyNorm, -0.92, -0.67);
+    }
+    // Fast attack / gentler release keeps the rear braid clear while a raised sleeve descends.
+    const liftRate = rawLift > this.smoothSleeveLift ? 14 : 3.2;
+    this.smoothSleeveLift = dt <= 0
+      ? rawLift
+      : this.smoothSleeveLift + (rawLift - this.smoothSleeveLift) * (1 - Math.exp(-dt * liftRate));
     const t = this.elapsed;
-    this.hair?.update(dt, t, lift);
-    for (const sleeve of this.sleeves) sleeve.update(dt, this.elapsed, this.musicBeat, motionEnergy);
+    this.hair?.update(dt, t, this.smoothSleeveLift);
+    const worldMatricesFresh = Boolean(this.hair);
+    for (const sleeve of this.sleeves) sleeve.update(dt, this.elapsed, this.musicBeat, motionEnergy, worldMatricesFresh);
     const bounds = this.frameBounds.copy(this.restBounds).union(this.measurePose());
     for (let i=0;i<this.hitCorners.length;i++) {
       this.hitCorners[i].set(i&4 ? bounds.max.x : bounds.min.x, i&2 ? bounds.max.y : bounds.min.y, i&1 ? bounds.max.z : bounds.min.z);
@@ -1134,7 +1549,7 @@ export class PmxPetViewer extends PmxRig {
   }
 
   public setPointer(clientX: number, clientY: number): void {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const nx = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
     const ny = -(((clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1);
     this.mouseGazeX = pointerGaze(nx);
@@ -1144,6 +1559,12 @@ export class PmxPetViewer extends PmxRig {
   }
 
   public setLighting(cfg: LightingConfig): void {
+    const style = resolveRenderStyle(cfg.renderStyle);
+    const prevStyle = this.renderStyle ?? 'enhanced';
+    const prevShadow = this.renderer?.shadowMap ? this.renderer.shadowMap.enabled : prevStyle === 'enhanced';
+    const wantShadow = style === 'enhanced';
+    this.renderStyle = style;
+
     const b = THREE.MathUtils.clamp(cfg.brightness ?? 1.0, 0.5, 1.8);
     const w = THREE.MathUtils.clamp(cfg.warmth ?? 0, -1, 1);
     const r = THREE.MathUtils.clamp(cfg.rim ?? 1.0, 0, 2.2);
@@ -1152,18 +1573,41 @@ export class PmxPetViewer extends PmxRig {
 
     // Rotate key light smoothly around the character and keep rim light opposite in back
     const keyDist = 18;
-    this.keyLight.position.set(Math.sin(rad) * keyDist, 18, Math.cos(rad) * keyDist);
-    this.rimLight.position.set(-Math.sin(rad) * 14, 15, -Math.cos(rad) * 12);
+    const targetY = this.keyLight.target ? this.keyLight.target.position.y : 0;
+    this.keyLight.position.set(Math.sin(rad) * keyDist, targetY + 14, Math.cos(rad) * keyDist);
+    this.rimLight.position.set(-Math.sin(rad) * 14, targetY + 6, -Math.cos(rad) * 12);
 
-    const lightScale = Math.pow(b, 0.55);
-    this.hemiLight.intensity = LIGHT.fill * lightScale;
-    this.keyLight.intensity = LIGHT.key * lightScale;
-    this.rimLight.intensity = LIGHT.rim * lightScale * r;
-    this.renderer.toneMappingExposure = 1.08 * Math.pow(b, 0.75);
+    this.renderer.toneMapping = style === 'classic' ? THREE.ACESFilmicToneMapping : THREE.NeutralToneMapping;
+    if (this.renderer?.shadowMap && this.renderer.shadowMap.enabled !== wantShadow) {
+      this.renderer.shadowMap.enabled = wantShadow;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    this.keyLight.castShadow = wantShadow;
+
+    let keyColor: THREE.Color;
+    let skyColor: THREE.Color;
+    if (style === 'classic') {
+      this.hemiLight.intensity = LIGHT_CLASSIC.fill * b;
+      this.keyLight.intensity = LIGHT_CLASSIC.key * b;
+      this.rimLight.intensity = LIGHT_CLASSIC.rim * b * r;
+      this.renderer.toneMappingExposure = 0.92 + b * 0.14;
+      keyColor = new THREE.Color(0xfffaf4);
+      skyColor = new THREE.Color(0xffffff);
+      this.hemiLight.groundColor?.setHex(0xd8d8ee);
+      this.rimLight.color?.setHex(0xdce8ff);
+    } else {
+      const lightScale = Math.pow(b, 0.55);
+      this.hemiLight.intensity = LIGHT.fill * lightScale;
+      this.keyLight.intensity = LIGHT.key * lightScale;
+      this.rimLight.intensity = LIGHT.rim * lightScale * r;
+      this.renderer.toneMappingExposure = 1.08 * Math.pow(b, 0.75);
+      keyColor = new THREE.Color(0xfffbf6);
+      skyColor = new THREE.Color(0xfff9fc);
+      this.hemiLight.groundColor?.setHex(0xcbd2eb);
+      this.rimLight.color?.setHex(0xffe8f4);
+    }
 
     // Warmth shifts key & hemisphere lights between cool starlight (-1) and warm sunset (+1)
-    const keyColor = new THREE.Color(0xfffbf6);
-    const skyColor = new THREE.Color(0xfff9fc);
     if (w > 0) {
       keyColor.lerp(new THREE.Color(0xffd2a6), w * 0.65);
       skyColor.lerp(new THREE.Color(0xfff0e2), w * 0.45);
@@ -1174,8 +1618,34 @@ export class PmxPetViewer extends PmxRig {
     this.keyLight.color.copy(keyColor);
     this.hemiLight.color.copy(skyColor);
 
-    updateSharedMaterialUniforms(this.materialUniforms, cfg, this.keyLight.position);
+    if (this.mesh && (prevStyle !== style || prevShadow !== wantShadow)) {
+      applyRenderStyleToMesh(this.mesh, style, prevShadow !== wantShadow);
+    }
+
+    const keyDir = this.keyLight.position.clone();
+    if (this.keyLight.target) keyDir.sub(this.keyLight.target.position);
+    updateSharedMaterialUniforms(this.materialUniforms, cfg, keyDir);
     this.scheduler.engage(performance.now());
+  }
+
+  private updateShadowFrustum(): void {
+    const centerY = this.modelHeight * 0.52;
+    const dx = this.keyLight.position.x - this.keyLight.target.position.x;
+    const dy = this.keyLight.position.y - this.keyLight.target.position.y;
+    const dz = this.keyLight.position.z - this.keyLight.target.position.z;
+    this.keyLight.target.position.set(0, centerY, 0);
+    this.keyLight.target.updateMatrixWorld();
+    this.keyLight.position.set(dx, centerY + dy, dz);
+    const cam = this.keyLight.shadow.camera;
+    const halfW = Math.max(this.modelWidth * 0.68, 7.5);
+    const halfH = Math.max(this.modelHeight * 0.58, 11.0);
+    cam.left = -halfW;
+    cam.right = halfW;
+    cam.top = halfH;
+    cam.bottom = -halfH;
+    cam.near = 5;
+    cam.far = Math.max(42, Math.hypot(dx, dy, dz) + Math.max(this.modelHeight, this.modelWidth) + 8);
+    cam.updateProjectionMatrix();
   }
 
   public setMusicReaction(beat: number, energy: number, beatSide: number): void {
@@ -1185,15 +1655,8 @@ export class PmxPetViewer extends PmxRig {
   }
 
   public getHitZone(clientX: number, clientY: number): HitZone {
-    const b = this.getCharacterScreenBounds();
-    if (!b) return 'none';
-    if (clientX < b.minX || clientX > b.maxX || clientY < b.minY || clientY > b.maxY) {
-      return 'none';
-    }
-    const relY = (clientY - b.minY) / Math.max(1, b.maxY - b.minY);
-    if (relY <= 0.16) return 'head';
-    if (relY <= 0.30) return 'face';
-    return 'body';
+    const pick = this.pickCharacter(clientX, clientY);
+    return pick ? pick.zone : 'none';
   }
 
   public isPointOverCharacter(clientX: number, clientY: number): boolean {
@@ -1203,15 +1666,80 @@ export class PmxPetViewer extends PmxRig {
   }
 
   public isPointOverHead(clientX: number, clientY: number): boolean {
-    const b = this.getCharacterScreenBounds();
-    if (!b) return false;
-    const h = b.maxY - b.minY;
-    return clientX >= b.minX && clientX <= b.maxX && clientY >= b.minY && clientY <= b.minY + h * 0.28;
+    const profile = this.bodyProfile;
+    const headBone = profile?.headBone;
+    if (!this.mesh || !profile || !headBone || !profile.faceLocalBounds) {
+      return false;
+    }
+
+    const rect = this.getCanvasRect();
+    const w = Math.max(rect.width, 1);
+    const h = Math.max(rect.height, 1);
+    headBone.updateWorldMatrix(true, false);
+
+    const fb = profile.faceLocalBounds;
+    const browY = profile.eyeLocalY + 0.12;
+    const topY = profile.headTopLocalY + 0.06;
+    const cx = (fb.min.x + fb.max.x) * 0.5;
+    const cz = (fb.min.z + fb.max.z) * 0.5;
+    const halfW = profile.headHalfWidth * 1.28;
+    const minZ = fb.min.z - 0.35;
+    const maxZ = fb.max.z + 0.25;
+
+    // Build a screen-space orthonormal frame aligned with the head bone's live up vector
+    // so head tilt/roll stays tight around the crown without leaking onto cheeks or chest.
+    this.headProjA.set(cx, browY, cz).applyMatrix4(headBone.matrixWorld).project(this.camera);
+    this.headProjB.set(cx, topY, cz).applyMatrix4(headBone.matrixWorld).project(this.camera);
+    const ax = rect.left + (this.headProjA.x * 0.5 + 0.5) * w;
+    const ay = rect.top + (-this.headProjA.y * 0.5 + 0.5) * h;
+    const bx = rect.left + (this.headProjB.x * 0.5 + 0.5) * w;
+    const by = rect.top + (-this.headProjB.y * 0.5 + 0.5) * h;
+
+    let ux = bx - ax;
+    let uy = by - ay;
+    const uLen = Math.hypot(ux, uy);
+    if (uLen < 1e-3) return false;
+    ux /= uLen;
+    uy /= uLen;
+    const rx = -uy;
+    const ry = ux;
+
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minR = Infinity;
+    let maxR = -Infinity;
+
+    for (let xi = 0; xi < 2; xi++) {
+      const lx = xi === 0 ? cx - halfW : cx + halfW;
+      for (let yi = 0; yi < 2; yi++) {
+        const ly = yi === 0 ? browY : topY;
+        for (let zi = 0; zi < 2; zi++) {
+          const lz = zi === 0 ? minZ : maxZ;
+          this.projVec.set(lx, ly, lz).applyMatrix4(headBone.matrixWorld).project(this.camera);
+          const sx = rect.left + (this.projVec.x * 0.5 + 0.5) * w;
+          const sy = rect.top + (-this.projVec.y * 0.5 + 0.5) * h;
+          const dx = sx - ax;
+          const dy = sy - ay;
+          const pu = dx * ux + dy * uy;
+          const pr = dx * rx + dy * ry;
+          if (pu < minU) minU = pu;
+          if (pu > maxU) maxU = pu;
+          if (pr < minR) minR = pr;
+          if (pr > maxR) maxR = pr;
+        }
+      }
+    }
+
+    const px = clientX - ax;
+    const py = clientY - ay;
+    const pu = px * ux + py * uy;
+    const pr = px * rx + py * ry;
+    return pu >= minU && pu <= maxU && pr >= minR && pr <= maxR;
   }
 
   private getCharacterScreenBounds(): { minX: number; maxX: number; minY: number; maxY: number } | null {
     if (!this.mesh || this.hitCorners.length === 0) return null;
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.getCanvasRect();
     const w = Math.max(rect.width, 1);
     const h = Math.max(rect.height, 1);
 
@@ -1230,7 +1758,12 @@ export class PmxPetViewer extends PmxRig {
       if (sy > maxY) maxY = sy;
     }
 
-    return { minX, maxX, minY, maxY };
+    const out = this.screenBoundsScratch;
+    out.minX = minX;
+    out.maxX = maxX;
+    out.minY = minY;
+    out.maxY = maxY;
+    return out;
   }
 
   public playMotion(motion: MotionId): void {
@@ -1240,20 +1773,40 @@ export class PmxPetViewer extends PmxRig {
       this.activeMotion = 'none';
       return;
     }
+    if (motion === 'stretch') {
+      this.activeStretchVariant = this.idleMotionScheduler.consumeStretchVariant();
+    }
     this.activeMotion = motion;
     this.motionElapsed = 0;
     this.motionDuration = MOTION_DURATIONS[motion] || 1.5;
-    this.nextAutoActionIn = 9 + Math.random() * 9;
+    this.idleMotionScheduler.recordPlayed(motion, this.elapsed);
+  }
+
+  public setStretchVariant(variant: StretchVariant): void {
+    this.idleMotionScheduler.setStretchVariant(variant);
+    this.activeStretchVariant = variant;
   }
 
   public triggerNod(): void {
     this.playMotion('nod');
   }
 
-  public setExpression(expr: ExpressionId): void {
+  public setExpression(expr: ExpressionId, restoreBase?: ExpressionId, ttlMs?: number): void {
     this.currentExpression = expr;
     this.tempExpression = null;
     this.tempExprRemaining = 0;
+    if (restoreBase !== undefined && typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs > 0) {
+      this.externalExprRestore = restoreBase;
+      this.externalExprDeadline = Date.now() + ttlMs;
+      this.externalExprRemaining = ttlMs / 1000;
+    } else {
+      this.externalExprRestore = null;
+      this.externalExprDeadline = 0;
+      this.externalExprRemaining = 0;
+      if (expr === 'normal') {
+        this.nextTempExprIn = 12 + Math.random() * 14;
+      }
+    }
   }
 
   public getExpression(): ExpressionId {
@@ -1272,24 +1825,20 @@ export class PmxPetViewer extends PmxRig {
   }
 
   private pickAutonomousAction(): void {
-    // ~30% chance to interleave a VMD clip if library is available (play full clip without cutting off).
+    // ~25% chance to interleave a VMD clip if library is available (play full clip without cutting off).
     // In Game Mode, never auto-play VMDs that have companion audio so game sound is never interrupted.
     const autoPool = this.gameMode
       ? this.vmdFiles.filter((f) => !f.audioPath)
       : this.vmdFiles;
-    if (autoPool.length > 0 && Math.random() < 0.3) {
+    if (autoPool.length > 0 && Math.random() < 0.25) {
       const pick = autoPool[Math.floor(Math.random() * autoPool.length)];
       this.playVmd(pick.path, pick.name, 0);
+      this.idleMotionScheduler.scheduleNext(this.elapsed, 16, 28);
       return;
     }
 
     const hour = new Date().getHours();
-    const isLateNight = hour >= 22 || hour < 5;
-    const pool: Exclude<MotionId, 'none'>[] = isLateNight
-      ? ['yawn', 'yawn', 'stretch', 'tilt', 'lookAround', 'nod']
-      : ['tilt', 'lookAround', 'swayDance', 'stretch', 'wave', 'happy', 'shy', 'nod', 'yawn'];
-
-    const next = pool[Math.floor(Math.random() * pool.length)];
+    const next = this.idleMotionScheduler.pickNextMotion(this.elapsed, hour);
     this.playMotion(next);
   }
 
@@ -1306,6 +1855,21 @@ export class PmxPetViewer extends PmxRig {
 
     let motionEnergy = 0;
     if (this.mesh) {
+    if (this.externalExprRestore !== null) {
+      this.externalExprRemaining -= dt;
+      if (Date.now() >= this.externalExprDeadline || this.externalExprRemaining <= 0) {
+        const restore = this.externalExprRestore;
+        this.externalExprRestore = null;
+        this.externalExprDeadline = 0;
+        this.externalExprRemaining = 0;
+        this.currentExpression = restore;
+        this.tempExpression = null;
+        this.tempExprRemaining = 0;
+        if (restore === 'normal') {
+          this.nextTempExprIn = 12 + Math.random() * 14;
+        }
+      }
+    }
     // Official MMDAnimationHelper handles VMD with full PMX IK + Grant accurately
     if (this.mesh && this.vmdActive && this.vmdHelper) {
       // Clamp final tick so looping AnimationAction never wraps back to frame 0 on the ending frame
@@ -1367,7 +1931,8 @@ export class PmxPetViewer extends PmxRig {
           this.vmdPropMesh.position.add(this.vmdPropOffset);
         }
       } else {
-        for (const rootName of ['センター', '全ての親']) {
+        for (let ri = 0; ri < ROOT_CLAMP_BONES.length; ri++) {
+          const rootName = ROOT_CLAMP_BONES[ri];
           const b = this.boneMap.get(rootName);
           const rp = this.restPos.get(rootName);
           if (b && rp) {
@@ -1379,7 +1944,7 @@ export class PmxPetViewer extends PmxRig {
 
       if (this.vmdTimeLeft <= 0) {
         this.stopVmd();
-        this.nextAutoActionIn = 10 + Math.random() * 8;
+        this.idleMotionScheduler.scheduleNext(this.elapsed, 14, 24);
         // Fall straight through into idle + vmdExitQuats SLERP on this exact frame (zero 1-frame flash!)
       } else {
         if (this.lipSync.level > 0.01) {
@@ -1430,9 +1995,16 @@ export class PmxPetViewer extends PmxRig {
       if (this.autoBehavior && this.lipSync.level < 0.05) {
         this.nextStanceIn -= dt;
         if (this.nextStanceIn <= 0) {
-          const stances: IdleStance[] = ['relaxedL', 'relaxedR', 'attentive', 'gentleSway'];
-          const filtered = stances.filter((s) => s !== this.idleStance);
-          this.idleStance = filtered[Math.floor(Math.random() * filtered.length)];
+          let pickIdx = Math.floor(Math.random() * (IDLE_STANCES.length - 1));
+          for (let si = 0; si < IDLE_STANCES.length; si++) {
+            const candidate = IDLE_STANCES[si];
+            if (candidate === this.idleStance) continue;
+            if (pickIdx === 0) {
+              this.idleStance = candidate;
+              break;
+            }
+            pickIdx--;
+          }
           this.nextStanceIn = 11 + Math.random() * 11;
         }
 
@@ -1446,8 +2018,7 @@ export class PmxPetViewer extends PmxRig {
           } else {
             this.nextTempExprIn -= dt;
             if (this.nextTempExprIn <= 0) {
-              const exprPool: ExpressionId[] = ['smile', 'happy', 'wink', 'star'];
-              this.tempExpression = exprPool[Math.floor(Math.random() * exprPool.length)];
+              this.tempExpression = AUTO_EXPR_POOL[Math.floor(Math.random() * AUTO_EXPR_POOL.length)];
               this.tempExprRemaining = 2.6 + Math.random() * 2.2;
             }
           }
@@ -1461,10 +2032,8 @@ export class PmxPetViewer extends PmxRig {
           this.motionElapsed = 0;
         }
       } else if (this.autoBehavior && this.lipSync.level < 0.05) {
-        this.nextAutoActionIn -= dt;
-        if (this.nextAutoActionIn <= 0) {
+        if (this.idleMotionScheduler.isDue(this.elapsed)) {
           this.pickAutonomousAction();
-          this.nextAutoActionIn = 9 + Math.random() * 10;
         }
       }
 
@@ -1483,23 +2052,18 @@ export class PmxPetViewer extends PmxRig {
         }
       }
 
-      const targets: Record<string, [number, number, number]> = {};
-      const addTarget = (bone: string, x: number, y: number, z: number) => {
-        if (!targets[bone]) targets[bone] = [0, 0, 0];
-        targets[bone][0] += x;
-        targets[bone][1] += y;
-        targets[bone][2] += z;
-      };
+      const stamp = ++this.targetStamp;
+      const addTarget = this.addTargetBound;
+      const applyHandPose = this.applyHandPoseBound;
 
       // 3. Base organic breathing & natural living micro-sway (multi-harmonic non-repeating rhythm)
-      const breathe = (lag: number) => Math.sin(t * 1.45 - lag) * 0.68 + Math.sin(t * 0.77 + 0.6 - lag) * 0.32;
-      const micro = (lag: number) => Math.sin(t * 1.13 + lag) * 0.55 + Math.sin(t * 2.07 + 0.9 + lag) * 0.25 + Math.sin(t * 0.43 - lag) * 0.20;
-      const breath = breathe(0);
-      const breathChest = breathe(0.28);
-      const breathShoulder = breathe(0.52);
-      const hand = breathe(0.80);
+      const breath = Math.sin(t * 1.45) * 0.68 + Math.sin(t * 0.77 + 0.6) * 0.32;
+      const breathChest = Math.sin(t * 1.45 - 0.28) * 0.68 + Math.sin(t * 0.77 + 0.32) * 0.32;
+      const breathShoulder = Math.sin(t * 1.45 - 0.52) * 0.68 + Math.sin(t * 0.77 + 0.08) * 0.32;
+      const hand = Math.sin(t * 1.45 - 0.80) * 0.68 + Math.sin(t * 0.77 - 0.20) * 0.32;
       const sway = Math.sin(t * 0.48) * 0.62 + Math.sin(t * 0.87 + 1.4) * 0.38;
       const swaySlow = Math.sin(t * 0.27 + 0.7);
+      const micro = (lag: number) => Math.sin(t * 1.13 + lag) * 0.55 + Math.sin(t * 2.07 + 0.9 + lag) * 0.25 + Math.sin(t * 0.43 - lag) * 0.20;
       const microL = micro(0.0);
       const microR = micro(1.1);
       const speak = this.lipSync.level;
@@ -1510,36 +2074,40 @@ export class PmxPetViewer extends PmxRig {
       let centerDx = (sway * 0.035 + micro(1.7) * 0.010) * bodyScale;
 
       // Default standing arms anchored to poised silhouette with subtle asynchronous living micro-float
-      const leftArmTarget: ArmPoseTarget = {
-        tx: 0.295 + sway * 0.015 + microL * 0.008,
-        ty: -0.87 + breath * 0.016 + microL * 0.006,
-        tz: 0.075 + microL * 0.010,
-        px: 0.08,
-        py: -0.22,
-        pz: -0.97,
-        twist: 0.14 + microL * 0.018,
-        wx: 0.025 + microL * 0.016,
-        wy: 0.09 + microL * 0.012,
-        wz: 0.17 + microL * 0.018
-      };
-      const rightArmTarget: ArmPoseTarget = {
-        tx: -0.295 + sway * 0.015 - microR * 0.008,
-        ty: -0.87 + breath * 0.016 + microR * 0.006,
-        tz: 0.075 + microR * 0.010,
-        px: -0.08,
-        py: -0.22,
-        pz: -0.97,
-        twist: -0.14 - microR * 0.018,
-        wx: 0.025 + microR * 0.016,
-        wy: -0.09 - microR * 0.012,
-        wz: -0.17 - microR * 0.018
-      };
-      let rightWorldOverride: THREE.Vector3 | undefined;
-      let rightWorldBlend = 0;
+      const leftArmTarget = this.leftArmTargetScratch;
+      leftArmTarget.tx = 0.295 + sway * 0.015 + microL * 0.008;
+      leftArmTarget.ty = -0.87 + breath * 0.016 + microL * 0.006;
+      leftArmTarget.tz = 0.075 + microL * 0.010;
+      leftArmTarget.px = 0.08;
+      leftArmTarget.py = -0.22;
+      leftArmTarget.pz = -0.97;
+      leftArmTarget.forearmRoll = 0.14 + microL * 0.018;
+      leftArmTarget.twist = 0;
+      leftArmTarget.wx = 0.025 + microL * 0.016;
+      leftArmTarget.wy = 0.09 + microL * 0.012;
+      leftArmTarget.wz = 0.17 + microL * 0.018;
+      leftArmTarget.torsoSpace = 0.55;
+      leftArmTarget.clavicleWeight = 0;
+
+      const rightArmTarget = this.rightArmTargetScratch;
+      rightArmTarget.tx = -0.295 + sway * 0.015 - microR * 0.008;
+      rightArmTarget.ty = -0.87 + breath * 0.016 + microR * 0.006;
+      rightArmTarget.tz = 0.075 + microR * 0.010;
+      rightArmTarget.px = -0.08;
+      rightArmTarget.py = -0.22;
+      rightArmTarget.pz = -0.97;
+      rightArmTarget.forearmRoll = -0.14 - microR * 0.018;
+      rightArmTarget.twist = 0;
+      rightArmTarget.wx = 0.025 + microR * 0.016;
+      rightArmTarget.wy = -0.09 - microR * 0.012;
+      rightArmTarget.wz = -0.17 - microR * 0.018;
+      rightArmTarget.torsoSpace = 0.55;
+      rightArmTarget.clavicleWeight = 0;
 
       // Smoothly cross-blend gentle idle stance nuances around the default standing pose (~1.6s transition)
       const stanceLerp = 1 - Math.exp(-dt * 1.15);
-      for (const s of ['relaxedL', 'relaxedR', 'attentive', 'gentleSway'] as IdleStance[]) {
+      for (let si = 0; si < IDLE_STANCES.length; si++) {
+        const s = IDLE_STANCES[si];
         const goal = s === this.idleStance ? 1 : 0;
         this.stanceWeights[s] += (goal - this.stanceWeights[s]) * stanceLerp;
       }
@@ -1582,45 +2150,18 @@ export class PmxPetViewer extends PmxRig {
       rightArmTarget.wz -= hand * .018;
 
       // Living finger breath (staggered wave from index -> pinky so hands feel supple & alive)
-      const fingerNames = ['人指', '中指', '薬指', '小指'] as const;
-      for (let fi = 0; fi < fingerNames.length; fi++) {
-        const f = fingerNames[fi];
-        const fWave = breathe(0.75 + fi * 0.14);
-        addTarget('左' + f + '１', 0, 0, -fWave * 0.014);
-        addTarget('左' + f + '２', 0, 0, -fWave * 0.022);
-        addTarget('左' + f + '３', 0, 0, -fWave * 0.016);
-        addTarget('右' + f + '１', 0, 0, fWave * 0.014);
-        addTarget('右' + f + '２', 0, 0, fWave * 0.022);
-        addTarget('右' + f + '３', 0, 0, fWave * 0.016);
+      for (let fi = 0; fi < 4; fi++) {
+        const lag = 0.75 + fi * 0.14;
+        const fWave = Math.sin(t * 1.45 - lag) * 0.68 + Math.sin(t * 0.77 + 0.6 - lag) * 0.32;
+        const lb = LEFT_FINGER_BONES[fi];
+        const rb = RIGHT_FINGER_BONES[fi];
+        addTarget(lb[0], 0, 0, -fWave * 0.014);
+        addTarget(lb[1], 0, 0, -fWave * 0.022);
+        addTarget(lb[2], 0, 0, -fWave * 0.016);
+        addTarget(rb[0], 0, 0, fWave * 0.014);
+        addTarget(rb[1], 0, 0, fWave * 0.022);
+        addTarget(rb[2], 0, 0, fWave * 0.016);
       }
-
-      // Expressive anatomical hand-shape helper (supports per-joint ratios, thumb base 親指０, and finger cascade)
-      // curls: [index, middle, ring, pinky] offset relative to relaxed standing curl (>0 curl inward, <0 open)
-      // jointRatio: [knuckle1, mid2, tip3] multipliers so open palms keep a delicate curve & cupped hands bend at mid/tip
-      const applyHandPose = (
-        side: '左' | '右',
-        weight: number,
-        curls: [number, number, number, number],
-        thumb: [number, number, number] = [0, 0, 0],
-        splay = 0,
-        jointRatio: [number, number, number] = [0.85, 1.12, 0.78],
-        cascadeWeights?: [number, number, number, number]
-      ) => {
-        if (weight <= 0.001) return;
-        const s = side === '左' ? -1 : 1;
-        addTarget(`${side}親指０`, thumb[0] * 0.55 * weight, -s * thumb[1] * 0.6 * weight, s * thumb[2] * 0.45 * weight);
-        addTarget(`${side}親指１`, thumb[0] * weight, -s * thumb[1] * weight, s * thumb[2] * weight);
-        addTarget(`${side}親指２`, 0, 0, s * thumb[2] * 0.85 * weight);
-        const splayBias = [1.0, 0.28, -0.32, -1.0];
-        for (let fi = 0; fi < 4; fi++) {
-          const f = fingerNames[fi];
-          const fw = (cascadeWeights ? cascadeWeights[fi] : 1) * weight;
-          const c = curls[fi] * fw;
-          addTarget(`${side}${f}１`, 0, s * splayBias[fi] * splay * fw, s * c * jointRatio[0]);
-          addTarget(`${side}${f}２`, 0, 0, s * c * jointRatio[1]);
-          addTarget(`${side}${f}３`, 0, 0, s * c * jointRatio[2]);
-        }
-      };
 
       // Visible, musical PC audio groove (attenuated to 10% while Aemeath herself is speaking)
       if (this.musicEnergy > 0.04 || this.musicBeat > 0.04) {
@@ -1666,322 +2207,62 @@ export class PmxPetViewer extends PmxRig {
         rightArmTarget.ty -= softBeat * 0.025;
         // Subtle natural hand-opening nuance while speaking
         const talkOpen = -0.07 * ta - softBeat * 0.04;
-        applyHandPose('左', ta, [talkOpen, talkOpen * 0.9, talkOpen * 0.8, talkOpen * 0.7], [0, -0.03, -0.04], 0.02);
-        applyHandPose('右', ta, [talkOpen, talkOpen * 0.9, talkOpen * 0.8, talkOpen * 0.7], [0, -0.03, -0.04], 0.02);
+        const curls = this.talkCurlsScratch;
+        curls[0] = talkOpen;
+        curls[1] = talkOpen * 0.9;
+        curls[2] = talkOpen * 0.8;
+        curls[3] = talkOpen * 0.7;
+        applyHandPose('左', ta, curls, TALK_HAND_THUMB, 0.02);
+        applyHandPose('右', ta, curls, TALK_HAND_THUMB, 0.02);
       }
 
-      // 5. Anatomically exact motions powered by 2-bone analytical arm IK
+      // 5. Biomechanical choreography (curved arcs, 3-segment spine, palm-targeted yawn, dual stretch)
       let yawnMouth = 0;
-      let yawnBlink = 0;
+      let motionBlink = 0;
+      let blushBoost = 0;
       let stride = 0;
+      let rightPalmTarget: import('./ArmBiomechanics').PalmTargetSpec | undefined;
+      let leftPalmTarget: import('./ArmBiomechanics').PalmTargetSpec | undefined;
 
-      const lerpArm = (dst: ArmPoseTarget, src: ArmPoseTarget, alpha: number) => {
-        dst.tx += (src.tx - dst.tx) * alpha;
-        dst.ty += (src.ty - dst.ty) * alpha;
-        dst.tz += (src.tz - dst.tz) * alpha;
-        dst.px += (src.px - dst.px) * alpha;
-        dst.py += (src.py - dst.py) * alpha;
-        dst.pz += (src.pz - dst.pz) * alpha;
-        dst.twist += (src.twist - dst.twist) * alpha;
-        dst.wx += (src.wx - dst.wx) * alpha;
-        dst.wy += (src.wy - dst.wy) * alpha;
-        dst.wz += (src.wz - dst.wz) * alpha;
-      };
-
-      if (this.activeMotion !== 'none') {
+      if (this.activeMotion !== 'none' && this.bodyProfile) {
         const p = THREE.MathUtils.clamp(this.motionElapsed / this.motionDuration, 0, 1);
-        const env = smoothEnvelope(p, 0.22, 0.28);
-        motionEnergy = env;
-        const prepare = smoothEnvelope(p / .21, .5, .5);
-        centerDy -= .036 * prepare;
-        addTarget('上半身', -.012 * prepare, 0, 0);
+        const evalRes = evaluateMotionFrame({
+          motion: this.activeMotion,
+          p,
+          bodyScale,
+          outfitKind: this.bodyProfile.outfitKind,
+          stretchVariant: this.activeStretchVariant,
+          spine: this.spineBones,
+          profile: this.bodyProfile,
+          leftArmTarget,
+          rightArmTarget,
+          addTarget,
+          applyHandPose
+        });
+        motionEnergy = evalRes.motionEnergy;
+        centerDx += evalRes.centerDx;
+        centerDy += evalRes.centerDy;
+        stride = evalRes.stride;
+        yawnMouth = evalRes.yawnMouth;
+        motionBlink = evalRes.motionBlink;
+        blushBoost = evalRes.blushBoost;
+        rightPalmTarget = evalRes.rightPalmTarget;
+        leftPalmTarget = evalRes.leftPalmTarget;
+      }
 
-        if (this.activeMotion === 'wave') {
-          const waveOsc = Math.sin(p * Math.PI * 5.0);
-          const wristLag = Math.sin(p * Math.PI * 5.0 - 0.55);
-          centerDx -= 0.15 * env * bodyScale;
-          addTarget('上半身', 0, -0.035 * env, 0.025 * env);
-          addTarget('上半身2', -0.02 * env, -0.06 * env, 0.035 * env);
-          addTarget('頭', -0.02 * env, -0.04 * env, 0.065 * env + waveOsc * 0.022 * env);
-          addTarget('右肩', 0, 0, -0.1 * env);
-          addTarget('左肩', 0, 0, -0.025 * env);
-          leftArmTarget.tx += 0.04 * env;
-          leftArmTarget.tz += 0.03 * env;
-          // Right hand raised cleanly beside ear/cheek, palm facing forward, waving left-right with wrist follow-through
-          lerpArm(
-            rightArmTarget,
-            {
-              tx: -0.32 + waveOsc * 0.14,
-              ty: 0.44 + Math.abs(waveOsc) * 0.03,
-              tz: 0.34,
-              px: -0.45,
-              py: -0.84,
-              pz: -0.28,
-              twist: 0.15,
-              wx: 0,
-              wy: wristLag * 0.18,
-              wz: wristLag * 0.16
-            },
-            env
-          );
-          // Graceful waving palm: base opens while fingertips keep a soft living arch + subtle wave ripple
-          const wRipple = waveOsc * 0.035;
-          applyHandPose(
-            '右',
-            env,
-            [-0.14 + wRipple, -0.17 + wRipple * 0.8, -0.20 - wRipple * 0.6, -0.22 - wRipple],
-            [-0.03, -0.07, -0.11],
-            0.055,
-            [1.05, 0.72, 0.55]
-          );
-        } else if (this.activeMotion === 'nod') {
-          const beat = Math.sin(p * Math.PI * 2) * (1 - p * 0.35) * env;
-          addTarget('頭', beat * 0.2, 0, 0);
-          addTarget('首', beat * 0.08, 0, 0);
-          addTarget('上半身2', beat * 0.03, 0, 0);
-        } else if (this.activeMotion === 'tilt') {
-          centerDx += 0.12 * env * bodyScale;
-          addTarget('頭', 0.03 * env, 0.05 * env, 0.11 * env);
-          addTarget('首', 0.02 * env, 0.03 * env, 0.05 * env);
-          addTarget('上半身2', 0.025 * env, 0.04 * env, 0.045 * env);
-          addTarget('左肩', 0, 0, 0.03 * env);
-          addTarget('右肩', 0, 0, 0.03 * env);
-        } else if (this.activeMotion === 'happy') {
-          // Symmetric cheerful double-hand cheer near cheek/shoulder height with happy bounce & hip sway!
-          const bounce = Math.sin(p * Math.PI * 2);
-          const swayHappy = Math.sin(p * Math.PI * 2 - 0.35);
-          centerDy += (bounce * 0.24 - 0.1) * env * bodyScale;
-          centerDx += swayHappy * 0.12 * env * bodyScale;
-          addTarget('上半身', -0.035 * env, swayHappy * 0.04 * env, bounce * 0.04 * env);
-          addTarget('頭', -0.05 * env, -swayHappy * 0.03 * env, bounce * 0.065 * env);
-          addTarget('左肩', 0, 0, 0.09 * env);
-          addTarget('右肩', 0, 0, -0.09 * env);
-          lerpArm(
-            leftArmTarget,
-            {
-              tx: 0.34,
-              ty: 0.24 + bounce * 0.09,
-              tz: 0.38,
-              px: 0.42,
-              py: -0.86,
-              pz: -0.28,
-              twist: -0.1,
-              wx: 0,
-              wy: 0,
-              wz: 0.06 + bounce * 0.05
-            },
-            env
-          );
-          lerpArm(
-            rightArmTarget,
-            {
-              tx: -0.34,
-              ty: 0.24 + bounce * 0.09,
-              tz: 0.38,
-              px: -0.42,
-              py: -0.86,
-              pz: -0.28,
-              twist: 0.1,
-              wx: 0,
-              wy: 0,
-              wz: -0.06 - bounce * 0.05
-            },
-            env
-          );
-          // Cheerful lively hands: soft playful curl-to-open cascade on the bounce (never board-flat)
-          const cheerOpen = -0.10 - bounce * 0.07;
-          const cheerLag = -0.10 - Math.sin(p * Math.PI * 2 - 0.35) * 0.07;
-          applyHandPose('左', env, [cheerOpen, cheerOpen * 0.95, cheerLag * 1.05, cheerLag * 1.1], [-0.02, -0.05, -0.08], 0.045, [1.0, 0.78, 0.6]);
-          applyHandPose('右', env, [cheerOpen, cheerOpen * 0.95, cheerLag * 1.05, cheerLag * 1.1], [-0.02, -0.05, -0.08], 0.045, [1.0, 0.78, 0.6]);
-        } else if (this.activeMotion === 'shy') {
-          const fidget = Math.sin(p * Math.PI * 3) * 0.03 * env;
-          centerDy -= 0.09 * env * bodyScale;
-          centerDx -= 0.10 * env * bodyScale;
-          addTarget('上半身', 0.045 * env, -0.08 * env + fidget, -0.025 * env);
-          addTarget('頭', 0.11 * env, 0.07 * env, -0.095 * env);
-          // Hands brought gently together in front of chest/tummy
-          lerpArm(
-            leftArmTarget,
-            { tx: -0.13 + fidget, ty: -0.45, tz: 0.55, px: 0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0.08, wy: 0, wz: 0 },
-            env
-          );
-          lerpArm(
-            rightArmTarget,
-            { tx: 0.13 + fidget, ty: -0.45, tz: 0.55, px: -0.55, py: -0.65, pz: 0.05, twist: 0, wx: 0.08, wy: 0, wz: 0 },
-            env
-          );
-          // Bashful softly curled fingertips fidgeting gently
-          const shyCurl = 0.24 + fidget * 1.2;
-          applyHandPose('左', env, [shyCurl * 0.8, shyCurl, shyCurl * 1.1, shyCurl * 1.15], [0.05, 0.08, 0.14], -0.02);
-          applyHandPose('右', env, [shyCurl * 0.8, shyCurl, shyCurl * 1.1, shyCurl * 1.15], [0.05, 0.08, 0.14], -0.02);
-        } else if (this.activeMotion === 'stretch') {
-          // Symmetric graceful overhead stretch with 2-phase organic hand choreography:
-          // Phase 1 (lift): cozy gentle finger curl -> Phase 2 (peak): cascading soft open arc -> Phase 3 (exhale): relax
-          const exhale = smoothEnvelope((p - 0.68) / 0.32, 0.4, 0.6);
-          const cozyCurlPhase = smoothEnvelope(p / 0.44, 0.4, 0.55);
-          const unfurlAt = (delay: number) => smoothEnvelope((p - 0.34 - delay) / 0.42, 0.42, 0.55);
-          const unfurlCascade: [number, number, number, number] = [
-            unfurlAt(0.0),
-            unfurlAt(0.035),
-            unfurlAt(0.07),
-            unfurlAt(0.105)
-          ];
-          const wristArch = unfurlAt(0.04);
-          // Reach slightly forward to keep the falling sleeves clear of the upper arms.
-          centerDy += (0.09 * env - 0.07 * exhale) * bodyScale;
-          addTarget('上半身', -0.075 * env, 0, 0);
-          addTarget('上半身2', -0.065 * env, 0, 0);
-          addTarget('頭', -0.07 * env, 0, 0.045 * env);
-          addTarget('左肩', 0, 0, 0.16 * env);
-          addTarget('右肩', 0, 0, -0.16 * env);
-          lerpArm(
-            leftArmTarget,
-            { tx: 0.26, ty: 0.84, tz: 0.40, px: 0.62, py: -0.25, pz: 0.55, twist: -0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: 0.12 },
-            env
-          );
-          lerpArm(
-            rightArmTarget,
-            { tx: -0.26, ty: 0.84, tz: 0.40, px: -0.62, py: -0.25, pz: 0.55, twist: 0.25, wx: -0.14 * wristArch + 0.06 * cozyCurlPhase, wy: 0, wz: -0.12 },
-            env
-          );
-          // Cozy stretch curl while raising arms
-          applyHandPose('左', cozyCurlPhase * 0.85, [0.24, 0.3, 0.34, 0.36], [0.04, 0.08, 0.14], -0.015, [0.9, 1.15, 0.85]);
-          applyHandPose('右', cozyCurlPhase * 0.85, [0.24, 0.3, 0.34, 0.36], [0.04, 0.08, 0.14], -0.015, [0.9, 1.15, 0.85]);
-          // Cascading graceful unfurl at peak (keeps gentle feminine arch — middle & ring slightly softer than index & pinky)
-          applyHandPose('左', env, [-0.15, -0.11, -0.13, -0.2], [-0.04, -0.08, -0.12], 0.055, [1.1, 0.62, 0.45], unfurlCascade);
-          applyHandPose('右', env, [-0.15, -0.11, -0.13, -0.2], [-0.04, -0.08, -0.12], 0.055, [1.1, 0.62, 0.45], unfurlCascade);
-        } else if (this.activeMotion === 'yawn') {
-          // Right hand gently covers mouth (computed directly from live head bone position!)
-          yawnMouth = env * 0.72;
-          yawnBlink = env * 0.92;
-          const yawnSoft = Math.sin(p * Math.PI);
-          addTarget('上半身', -0.03 * env, 0, 0);
-          addTarget('頭', -0.05 * env, 0.03 * env, 0.045 * env);
-          addTarget('右肩', 0, 0, -0.05 * env);
-          rightWorldBlend = env;
-          lerpArm(
-            rightArmTarget,
-            {
-              tx: 0.02,
-              ty: 0.08,
-              tz: 0.46,
-              px: -0.45,
-              py: -0.82,
-              pz: 0.18,
-              twist: 0.22,
-              wx: -0.72 * yawnSoft,
-              wy: 0.08 * yawnSoft,
-              wz: 0.08 * yawnSoft
-            },
-            env
-          );
-          // Back of hand facing viewer, softly together fingers gently covering mouth & nose (zero clipping)
-          applyHandPose('右', env, [-0.14, -0.14, -0.13, -0.11], [-0.03, -0.06, -0.08], -0.03, [0.8, 0.72, 0.62]);
-        } else if (this.activeMotion === 'lookAround') {
-          const lookOsc = Math.sin(p * Math.PI * 2);
-          centerDx += lookOsc * 0.09 * env * bodyScale;
-          addTarget('上半身2', 0, lookOsc * 0.14 * env, lookOsc * 0.035 * env);
-          addTarget('首', 0, lookOsc * 0.16 * env, 0);
-          addTarget('頭', -0.02 * env, lookOsc * 0.26 * env, -lookOsc * 0.075 * env);
-          addTarget('両目', 0, lookOsc * 0.14 * env, 0);
-          leftArmTarget.tx += lookOsc * 0.025 * env;
-          rightArmTarget.tx += lookOsc * 0.025 * env;
-        } else if (this.activeMotion === 'swayDance') {
-          // Aemeath idol humming/singing sway: right hand gently raised near chest/chin like holding a mic,
-          // left hand gracefully expressing outward with flowing wrist lag and rhythmic hip sway!
-          const beat = Math.sin(p * Math.PI * 4);
-          const beatLag = Math.sin(p * Math.PI * 4 - 0.55);
-          centerDx += beat * 0.24 * env * bodyScale;
-          centerDy -= Math.abs(beat) * 0.10 * env * bodyScale;
-          addTarget('上半身', -0.02 * env, -beat * 0.065 * env, beat * 0.055 * env);
-          addTarget('上半身2', -0.015 * env, -beatLag * 0.045 * env, beatLag * 0.035 * env);
-          addTarget('頭', -0.015 * env, beatLag * 0.065 * env, -beatLag * 0.085 * env);
-          addTarget('右肩', 0, 0, -0.05 * env);
-          addTarget('左肩', 0, 0, 0.04 * env + beat * 0.025 * env);
-          lerpArm(
-            rightArmTarget,
-            {
-              tx: -0.04 + beat * 0.03,
-              ty: 0.08 + Math.abs(beat) * 0.03,
-              tz: 0.44,
-              px: -0.42,
-              py: -0.82,
-              pz: -0.25,
-              twist: -0.18,
-              wx: 0.12,
-              wy: -0.08,
-              wz: beatLag * 0.07
-            },
-            env
-          );
-          lerpArm(
-            leftArmTarget,
-            {
-              tx: 0.42 + beat * 0.09,
-              ty: -0.28 + beatLag * 0.11,
-              tz: 0.34,
-              px: 0.48,
-              py: -0.78,
-              pz: -0.35,
-              twist: 0.08,
-              wx: 0.04,
-              wy: 0.06,
-              wz: -0.08 + beatLag * 0.14
-            },
-            env
-          );
-          // Right hand: delicate idol mic grip (pinky slightly lifted); Left hand: graceful anime expressive palm
-          applyHandPose('右', env, [0.42, 0.48, 0.44, 0.12], [0.06, 0.14, 0.22], -0.01);
-          applyHandPose('左', env, [-0.16, 0.06, 0.1, -0.2], [-0.03, -0.06, -0.1], 0.05);
-        } else if (this.activeMotion === 'pet') {
-          // Cute head-pat reaction: leans gently into the pat, nuzzles softly (eye closing handled cleanly by expression)
-          const nuzzle = Math.sin(p * Math.PI * 4.0);
-          centerDy -= 0.08 * env;
-          addTarget('上半身', 0.04 * env, 0, nuzzle * 0.03 * env);
-          addTarget('上半身2', 0.03 * env, nuzzle * 0.04 * env, nuzzle * 0.025 * env);
-          addTarget('首', 0.06 * env, nuzzle * 0.05 * env, nuzzle * 0.03 * env);
-          addTarget('頭', 0.07 * env, nuzzle * 0.06 * env, 0.045 * env + nuzzle * 0.05 * env);
-          addTarget('左肩', 0, 0, 0.05 * env);
-          addTarget('右肩', 0, 0, -0.05 * env);
-          // Softly curled relaxed happy fingers
-          applyHandPose('左', env, [0.14, 0.18, 0.2, 0.22], [0.02, 0.04, 0.06], -0.01);
-          applyHandPose('右', env, [0.14, 0.18, 0.2, 0.22], [0.02, 0.04, 0.06], -0.01);
-        } else if (this.activeMotion === 'farewell') {
-          // Cheerful goodbye wave + gentle bow before leaving
-          const waveOsc = Math.sin(p * Math.PI * 6.0);
-          const leavePhase = smoothEnvelope((p - .65) / .35, .52, .48);
-          centerDy -= leavePhase * 0.85;
-          addTarget('上半身', leavePhase * 0.12, -0.06 * env, 0.035 * env);
-          addTarget('頭', leavePhase * 0.085 - 0.02 * env, -0.04 * env, 0.06 * env + waveOsc * 0.02 * env);
-          addTarget('右肩', 0, 0, -0.1 * env);
-          lerpArm(
-            rightArmTarget,
-            {
-              tx: -0.32 + waveOsc * 0.15,
-              ty: 0.44 + Math.abs(waveOsc) * 0.03,
-              tz: 0.34,
-              px: -0.45,
-              py: -0.84,
-              pz: -0.28,
-              twist: 0.15,
-              wx: 0,
-              wy: waveOsc * 0.18,
-              wz: Math.sin(p * Math.PI * 6 - .32) * .16
-            },
-            env
-          );
-          applyHandPose('右', env, [-0.14, -0.17, -0.2, -0.22], [-0.03, -0.07, -0.11], 0.055, [1.05, 0.72, 0.55]);
-        } else if (this.activeMotion === 'walk') {
-          // Light stepping bounce & gentle natural arm swing for walking off/onto screen
-          const step = Math.sin(p * Math.PI * 4.0);
-          stride = step * env;
-          const bounce = step * step;
-          centerDy += (bounce * 0.26 - 0.1) * env;
-          addTarget('上半身', 0.025 * env, step * 0.07 * env, step * 0.035 * env);
-          addTarget('頭', -0.02 * env, -step * 0.05 * env, -step * 0.03 * env);
-          leftArmTarget.tz += step * 0.18 * env;
-          rightArmTarget.tz -= step * 0.18 * env;
-        }
+      // 5.2. Arc-preserving arm target filtering & automatic scapulohumeral clavicle coupling
+      const armLerp = 1 - Math.exp(-dt * 8.2);
+      this.armSolver.filterTarget(this.smoothLeftArm, leftArmTarget, armLerp);
+      this.armSolver.filterTarget(this.smoothRightArm, rightArmTarget, armLerp);
+
+      const outfitKind = this.bodyProfile?.outfitKind ?? 'uniform';
+      this.armSolver.computeClavicleCoupling(1, this.smoothLeftArm, outfitKind, this.clavicleDeltaL);
+      this.armSolver.computeClavicleCoupling(-1, this.smoothRightArm, outfitKind, this.clavicleDeltaR);
+      if (this.clavicleDeltaL.x || this.clavicleDeltaL.y || this.clavicleDeltaL.z) {
+        addTarget('左肩', this.clavicleDeltaL.x, this.clavicleDeltaL.y, this.clavicleDeltaL.z);
+      }
+      if (this.clavicleDeltaR.x || this.clavicleDeltaR.y || this.clavicleDeltaR.z) {
+        addTarget('右肩', this.clavicleDeltaR.x, this.clavicleDeltaR.y, this.clavicleDeltaR.z);
       }
 
       const centerBone = this.boneMap.get('センター');
@@ -1996,13 +2277,15 @@ export class PmxPetViewer extends PmxRig {
       const torsoLerp = 1 - Math.exp(-dt * 6.8);
       const headLerp = 1 - Math.exp(-dt * 9.2);
       const fingerLerp = 1 - Math.exp(-dt * 11.0);
-      const armLerp = 1 - Math.exp(-dt * 7.4);
-      const allManagedBones = new Set<string>([...Object.keys(targets), ...this.smoothOffsets.keys()]);
-      for (const name of allManagedBones) {
+      for (let bi = 0; bi < this.managedBoneNames.length; bi++) {
+        const name = this.managedBoneNames[bi];
         const bone = this.boneMap.get(name);
         const rest = this.restEuler.get(name);
         if (!bone || !rest) continue;
-        const tgt = targets[name] || [0, 0, 0];
+        const entry = this.targetBuffer.get(name);
+        const tx = entry && entry.stamp === stamp ? entry.x : 0;
+        const ty = entry && entry.stamp === stamp ? entry.y : 0;
+        const tz = entry && entry.stamp === stamp ? entry.z : 0;
         let cur = this.smoothOffsets.get(name);
         if (!cur) {
           cur = { x: 0, y: 0, z: 0 };
@@ -2010,9 +2293,9 @@ export class PmxPetViewer extends PmxRig {
         }
         const isFinger = name.includes('指');
         const rate = isFinger ? fingerLerp : (name === '頭' || name === '首' || name === '両目') ? headLerp : torsoLerp;
-        cur.x += (tgt[0] - cur.x) * rate;
-        cur.y += (tgt[1] - cur.y) * rate;
-        cur.z += (tgt[2] - cur.z) * rate;
+        cur.x += (tx - cur.x) * rate;
+        cur.y += (ty - cur.y) * rate;
+        cur.z += (tz - cur.z) * rate;
         // Apply pursuit after pose filtering to avoid adding another 105 ms of lag.
         const rot = bone.rotation;
         rot.set(rest.x + cur.x, rest.y + cur.y, rest.z + cur.z);
@@ -2032,11 +2315,12 @@ export class PmxPetViewer extends PmxRig {
         }
       }
 
-      // Apply eyeball gaze directly to 左目 / 右目 (PMX models use 両目 via Grant, so driving them directly guarantees tracking)
+      // Apply eyeball gaze directly to 左目 / 右目 (excluded from PmxGrantSolver to prevent double eye motion)
       const eyeOffset = this.smoothOffsets.get('両目');
       const eyeCurX = eyeOffset ? eyeOffset.x : 0;
       const eyeCurY = eyeOffset ? eyeOffset.y : 0;
-      for (const eyeName of ['左目', '右目']) {
+      for (let ei = 0; ei < EYE_BONES.length; ei++) {
+        const eyeName = EYE_BONES[ei];
         const eb = this.boneMap.get(eyeName);
         const er = this.restEuler.get(eyeName);
         if (eb && er) {
@@ -2048,44 +2332,36 @@ export class PmxPetViewer extends PmxRig {
         }
       }
 
-      // 5.5. Smoothly solve Left & Right 2-bone analytical arm IK
-      lerpArm(this.smoothLeftArm, leftArmTarget, armLerp);
-      lerpArm(this.smoothRightArm, rightArmTarget, armLerp);
-      this.smoothRightWorldBlend += (rightWorldBlend - this.smoothRightWorldBlend) * armLerp;
+      // 6. Staged IK & Grant pipeline:
+      //    (a) Pre-arm grants (腰キャンセル, 肩C)
+      //    (b) Foot IK + ground contact + leg D/調整 grants
+      //    (c) Unified two-arm clearance + 2-bone IK + 腕捩/手捩 twist split + 1-DOF elbow
+      //    (d) Post-arm grants (肩調整, 腕捩1..3, 手捩1..3) + other grants
+      this.grantSolver?.updateStage('preArm');
 
-      if (this.smoothRightWorldBlend > 0.01 && this.rightArmRig) {
-        const headBone = this.boneMap.get('頭');
-        if (headBone) {
-          const headPos = this.vectors[16];
-          const sPos = this.vectors[17];
-          headBone.getWorldPosition(headPos);
-          this.rightArmRig.upper.getWorldPosition(sPos);
-          const armLen = this.rightArmRig.upperLen + this.rightArmRig.lowerLen;
-          // Place wrist cleanly in front of chin so back of hand faces viewer and covers mouth & nose with zero bangs/face clipping
-          const mouthWristTarget = this.vectors[19].set(
-            -.045 * armLen, -.165 * armLen, .42 * armLen
-          ).applyQuaternion(headBone.getWorldQuaternion(this.quats[0])).add(headPos);
-          const curRightWorld = this.vectors[20].set(
-            sPos.x + this.smoothRightArm.tx * armLen,
-            sPos.y + this.smoothRightArm.ty * armLen,
-            sPos.z + this.smoothRightArm.tz * armLen
-          );
-          rightWorldOverride = curRightWorld.lerp(mouthWristTarget, this.smoothRightWorldBlend);
-        }
+      this.solveIkAndGrants(stride);
+
+      if (this.bodyProfile) {
+        this.armSolver.solveBothArms(
+          this.leftArmRig,
+          this.rightArmRig,
+          this.smoothLeftArm,
+          this.smoothRightArm,
+          this.bodyProfile,
+          rightPalmTarget,
+          leftPalmTarget
+        );
       }
 
-      this.solveArmIK(this.leftArmRig, this.smoothLeftArm);
-      this.solveArmIK(this.rightArmRig, this.smoothRightArm, rightWorldOverride);
-
-      // 6.5. Solve Foot IK + PMX Grant bones every frame so legs & forearm twists deform naturally!
-      this.solveIkAndGrants(stride);
+      this.grantSolver?.updateStage('arms');
+      this.grantSolver?.updateStage('other');
 
       // 7. Blinking + expression + lip-sync
       const effectiveExpr = this.currentExpression !== 'normal' ? this.currentExpression : this.tempExpression || 'normal';
       const eyesAlreadyClosed = EYE_CLOSED_EXPRESSIONS.has(effectiveExpr);
       const closure = Math.max(this.morphWeights.get('笑い') ?? 0, this.morphWeights.get('ウィンク') ?? 0);
-      const blink = this.updateBlink(dt, eyesAlreadyClosed || closure > .01 || yawnBlink > .2);
-      const blinkVal = eyesAlreadyClosed ? 0 : Math.max(blink, yawnBlink * (1 - closure));
+      const blink = this.updateBlink(dt, eyesAlreadyClosed || closure > .01 || motionBlink > .2);
+      const blinkVal = eyesAlreadyClosed ? 0 : Math.max(blink, motionBlink * (1 - closure));
 
       const targetPreset = this.activeExprPresets[effectiveExpr] || {};
       for (let i = 0; i < this.activeManagedMorphs.length; i++) {
@@ -2094,8 +2370,8 @@ export class PmxPetViewer extends PmxRig {
         let target = targetPreset[name] ?? 0;
         if (name === 'まばたき') {
           target = blinkVal;
-        } else if (name === '照れ' && (this.activeMotion === 'shy' || this.activeMotion === 'pet')) {
-          target = Math.max(target, motionEnergy * (this.activeMotion === 'shy' ? .45 : .24));
+        } else if (name === '照れ' && blushBoost > 0.001) {
+          target = Math.max(target, blushBoost);
         } else if (name === '口角上げ' && speak > 0.04) {
           target = Math.min(target, 0.3);
         }
@@ -2148,6 +2424,28 @@ export class PmxPetViewer extends PmxRig {
     this.draw();
   };
 
+  // CCD converges slowly from a nearly straight leg. Seed the PMX -X knee
+  // hinge with the exact reach in its YZ plane, including the bind flexion.
+  private seedKnee(side: '左' | '右', goal: THREE.Bone | undefined): void {
+    const hip = this.boneMap.get(side + '足');
+    const knee = this.boneMap.get(side + 'ひざ');
+    const ankle = this.boneMap.get(side + '足首');
+    if (!goal || !hip || !knee || !ankle || knee.parent !== hip || ankle.parent !== knee) return;
+    const a = knee.position, b = ankle.position;
+    const span = Math.hypot(a.y, a.z) * Math.hypot(b.y, b.z);
+    if (span < 1e-6) return;
+    const target = hip.worldToLocal(goal.getWorldPosition(this.vectors[19]));
+    const yzSq = target.lengthSq() - (a.x + b.x) ** 2;
+    const cosine = (yzSq - a.y*a.y - a.z*a.z - b.y*b.y - b.z*b.z) / (2 * span);
+    const restBend = Math.atan2(a.z*b.y - a.y*b.z, a.y*b.y + a.z*b.z);
+    knee.rotateX(restBend - Math.acos(THREE.MathUtils.clamp(cosine, -1, 1)));
+    // Aim the flexed chain before CCD refines the joint limits and toe IK.
+    const reach = this.vectors[20].copy(b).applyQuaternion(knee.quaternion).add(a);
+    hip.quaternion.multiply(this.legAim.setFromUnitVectors(reach.normalize(), target.normalize()));
+  }
+
+  private readonly legAim = new THREE.Quaternion();
+
   private solveIkAndGrants(stride: number): void {
     if (!this.mesh || !this.mesh.skeleton) return;
 
@@ -2158,30 +2456,70 @@ export class PmxPetViewer extends PmxRig {
       if (b && q) b.quaternion.copy(q);
     }
 
-    // Natural poised standing foot placement scaled proportionally across all outfits (uniform, battle, child)
+    // Symmetric grounded foot placement in neutral idle; clear swinging foot lift during walk
     const legScale = THREE.MathUtils.clamp(this.modelHeight / 17.5, 0.72, 1.05);
+    const leftSwing = Math.max(0, stride);
+    const rightSwing = Math.max(0, -stride);
     const leftIk = this.boneMap.get('左足ＩＫ');
     const leftIkRest = this.restPos.get('左足ＩＫ');
     if (leftIk && leftIkRest) {
       leftIk.position.set(
-        leftIkRest.x - 0.08 * legScale,
-        leftIkRest.y + 0.24 * legScale * Math.max(0, stride) ** 2,
-        leftIkRest.z + (0.28 + stride * 0.45) * legScale
+        leftIkRest.x,
+        leftIkRest.y + 0.30 * legScale * leftSwing * leftSwing,
+        leftIkRest.z + stride * 0.56 * legScale
       );
     }
     const rightIk = this.boneMap.get('右足ＩＫ');
     const rightIkRest = this.restPos.get('右足ＩＫ');
     if (rightIk && rightIkRest) {
       rightIk.position.set(
-        rightIkRest.x + 0.08 * legScale,
-        rightIkRest.y + 0.24 * legScale * Math.max(0, -stride) ** 2,
-        rightIkRest.z + (-0.18 - stride * 0.45) * legScale
+        rightIkRest.x,
+        rightIkRest.y + 0.30 * legScale * rightSwing * rightSwing,
+        rightIkRest.z - stride * 0.56 * legScale
       );
     }
 
     if (this.ikSolver) {
+      this.seedKnee('左', leftIk);
+      this.seedKnee('右', rightIk);
       this.mesh.updateMatrixWorld(true);
       this.ikSolver.update();
+    }
+
+    // Propagate 足 / ひざ / 足首 -> 足D / ひざD / 足首D / 足調整1..3 so leg skinning actually moves!
+    this.grantSolver?.updateStage('legs');
+
+    // Ground-contact anti-penetration guard: prevent planted sole from dipping below floor plane (y = 0)
+    if (this.bodyProfile && this.ikSolver) {
+      const lAnk = this.boneMap.get('左足首D') ?? this.boneMap.get('左足首');
+      const rAnk = this.boneMap.get('右足首D') ?? this.boneMap.get('右足首');
+      let adjusted = false;
+      if (lAnk && leftIk) {
+        const soleY = lAnk.getWorldPosition(this.vectors[16]).y + this.bodyProfile.minLeftSoleOffsetY;
+        if (soleY < -0.015) {
+          leftIk.position.y += -soleY;
+          adjusted = true;
+        }
+      }
+      if (rAnk && rightIk) {
+        const soleY = rAnk.getWorldPosition(this.vectors[17]).y + this.bodyProfile.minRightSoleOffsetY;
+        if (soleY < -0.015) {
+          rightIk.position.y += -soleY;
+          adjusted = true;
+        }
+      }
+      if (adjusted) {
+        for (const name of this.ikControlledBones) {
+          const b = this.boneMap.get(name);
+          const q = this.restQuat.get(name);
+          if (b && q) b.quaternion.copy(q);
+        }
+        this.seedKnee('左', leftIk);
+        this.seedKnee('右', rightIk);
+        this.mesh.updateMatrixWorld(true);
+        this.ikSolver.update();
+        this.grantSolver?.updateStage('legs');
+      }
     }
   }
 
@@ -2234,10 +2572,21 @@ export class PmxPetViewer extends PmxRig {
   public dispose(): void {
     window.removeEventListener('resize', this.onResize);
     this.setRendering(false);
+    this.vmdLoadGen++;
     this.stopVmd(true);
+    this.clearVmdAudioFade();
     this.rollbackPmx();
+    for (const entry of this.vmdPropCache.values()) {
+      new ModelResources(entry.mesh).dispose();
+    }
+    this.vmdPropCache.clear();
+    this.vmdPropClipCache.clear();
     this.resources?.dispose();
     this.vmdClipCache.clear();
+    this.targetBuffer.clear();
+    this.managedBoneSet.clear();
+    this.managedBoneNames.length = 0;
+    this.keyLight.shadow.dispose();
     Object.assign(this,new PmxRig());
     this.renderer.dispose();
   }

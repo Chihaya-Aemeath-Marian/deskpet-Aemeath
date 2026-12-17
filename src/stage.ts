@@ -1,5 +1,5 @@
 import {PmxPetViewer} from './pet/PmxPetViewer';
-import type {Runtime} from './types';
+import type {HitZone, Runtime} from './types';
 import {bubble} from './ui/bubble';
 import {hitTesting} from './ui/hit-test';
 import {viewport} from './ui/viewport';
@@ -13,6 +13,7 @@ export async function start() {
   const viewer = new PmxPetViewer(canvas,name=>api.report({type:'vmd',name:name || undefined}));
   let menu = false;
   let isDragging = false;
+  let downZone: HitZone = 'none';
   let petReversals = 0;
   let state:Runtime | undefined;
   const blocked = () => menu || !state?.active || state.gameMode;
@@ -32,6 +33,7 @@ export async function start() {
     if (state && next.version < state.version) return;
     if (next.gameMode && !state?.gameMode) {
       isDragging = false;
+      downZone = 'none';
       petReversals = 0;
       canvas.classList.remove('dragging');
       recheck.reset();
@@ -58,11 +60,13 @@ export async function start() {
         } catch(err) { api.report({type:'loaded',error:String(err)}); }
         break;
       case 'commit':
+        downZone = 'none';
         viewer.commitPmx();
         canvas.classList.remove('switching','offscreen');
         recheck();
         break;
       case 'rollback':
+        downZone = 'none';
         viewer.rollbackPmx();
         canvas.classList.remove('switching');
         break;
@@ -102,8 +106,6 @@ export async function start() {
   let dragMoved = false;
   let lastScreenX = 0;
   let lastScreenY = 0;
-  let downClientX = 0;
-  let downClientY = 0;
 
   let petLastX = 0;
   let petLastDir = 0;
@@ -121,6 +123,7 @@ export async function start() {
       const threshold = (!dragMoved && e.pointerType === 'touch') ? 8 : 1;
       if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
         dragMoved = true;
+        downZone = 'none';
         window.petAPI.moveWindowBy(dx, dy);
         lastScreenX = e.screenX;
         lastScreenY = e.screenY;
@@ -159,20 +162,20 @@ export async function start() {
   canvas.addEventListener('pointerdown', (e) => {
     const isTouch = e.pointerType === 'touch';
     if (blocked() || (!isTouch && e.button !== 0)) return;
-    const hit = viewer.hitTest(e.clientX, e.clientY) || (isTouch && viewer.getHitZone(e.clientX, e.clientY) !== 'none');
-    if (!hit) return;
+    const zone = viewer.getHitZone(e.clientX, e.clientY);
+    if (zone === 'none') return;
+    downZone = zone;
     isDragging = true;
     dragMoved = false;
     lastScreenX = e.screenX;
     lastScreenY = e.screenY;
-    downClientX = e.clientX;
-    downClientY = e.clientY;
     try { canvas.setPointerCapture(e.pointerId); } catch {}
     canvas.classList.add('dragging');
   });
 
   window.addEventListener('pointercancel', () => {
     isDragging = false;
+    downZone = 'none';
     canvas.classList.remove('dragging');
   });
   window.addEventListener('pointerup', e => {
@@ -181,8 +184,9 @@ export async function start() {
     if (!isDragging) return;
     isDragging = false;
     canvas.classList.remove('dragging');
+    const zone = downZone;
+    downZone = 'none';
     if (!dragMoved) {
-      const zone = viewer.getHitZone(downClientX, downClientY);
       if (zone === 'head') api.report({type:'head'});
       else if (zone === 'face') api.report({type:'face'});
       else if (zone === 'body') api.report({type:'body'});
@@ -190,5 +194,5 @@ export async function start() {
     }
   });
 
-  window.addEventListener('blur',()=>{isDragging=false; canvas.classList.remove('dragging');});
+  window.addEventListener('blur',()=>{isDragging=false; downZone='none'; canvas.classList.remove('dragging');});
 }

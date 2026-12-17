@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 
 const { anchoredBounds } = require('./bounds.cjs');
 const APP_ROOT = path.resolve(__dirname, '..');
+const { APP_ICONS, resolveAppIconPaths } = require('./app-icons.cjs');
 const {loadConfig, saveConfig, languages} = require('./config.cjs');
 const {translate} = require('./i18n.cjs');
 const tr = key => translate(loadConfig().uiLang, key);
@@ -82,6 +83,37 @@ const AUDIO_CACHE_DIR = path.join(APP_ROOT, 'audio-cache');
 const ICON_ICO = path.join(APP_ROOT, 'assets', 'aemeath-avatar.ico');
 const ICON_PNG = path.join(APP_ROOT, 'assets', 'aemeath-avatar.png');
 
+function toPetFileUrl(filePath) {
+  const normalized = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  return `pet-file://local/${encodeURI(normalized)}`;
+}
+
+function applyAppIcon(iconId) {
+  const paths = resolveAppIconPaths(APP_ROOT, iconId);
+  const trayPath = fs.existsSync(paths.png) ? paths.png : ICON_PNG;
+  const winPath = fs.existsSync(paths.ico) ? paths.ico : trayPath;
+  if (tray && typeof tray.setImage === 'function' && fs.existsSync(trayPath)) {
+    try {
+      tray.setImage(nativeImage.createFromPath(trayPath).resize({ width: 32, height: 32 }));
+    } catch (err) {
+      console.error('Failed to update tray icon:', err);
+    }
+  }
+  if (fs.existsSync(winPath)) {
+    try {
+      const winImg = nativeImage.createFromPath(winPath);
+      if (controlWindow && !controlWindow.isDestroyed() && typeof controlWindow.setIcon === 'function') {
+        controlWindow.setIcon(winImg);
+      }
+      if (petWindow && !petWindow.isDestroyed() && typeof petWindow.setIcon === 'function') {
+        petWindow.setIcon(winImg);
+      }
+    } catch (err) {
+      console.error('Failed to update window icon:', err);
+    }
+  }
+}
+
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.aemeath.desktop.pet');
 }
@@ -128,6 +160,7 @@ function beginGracefulQuit() {
   }
   isQuitting = true;
   if (state.petHidden || state.appHidden) { forceQuit = true; app.quit(); return; }
+  controlWindow.webContents.setBackgroundThrottling?.(false);
   controlWindow.webContents.send('pet-farewell');
   farewellTimer = setTimeout(() => {
     forceQuit = true;
@@ -408,6 +441,7 @@ function persist(patch) {
     autoGameMode = false;
     if (cfg.gameMode !== state.gameMode) applyGameMode(cfg.gameMode);
   }
+  if ('appIcon' in patch) applyAppIcon(cfg.appIcon);
   if ('petHidden' in patch || 'gameMode' in patch) {
     syncWindows('petHidden' in patch);
   } else {
@@ -464,8 +498,9 @@ function revealWindow() {
   syncWindows();
 }
 function createTray() {
-  const icon = fs.existsSync(ICON_PNG)
-    ? nativeImage.createFromPath(ICON_PNG).resize({ width: 32, height: 32 })
+  const trayPath = resolveAppIconPaths(APP_ROOT, loadConfig().appIcon).png;
+  const icon = fs.existsSync(trayPath)
+    ? nativeImage.createFromPath(trayPath).resize({ width: 32, height: 32 })
     : nativeImage.createFromDataURL(
         'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVQ4T2NkoBAwUqifYdQAhtEwYGBg+M/AwHCfgYHhP0mG/2dgYHjAwMDwnSTD/zMwMDxgYGD4T5Lh/xkYGB4wMDB8J8nw/wwMDA8YGBj+k2T4aBgMBgAAo4sQ8Z0M9Y0AAAAASUVORK5CYII='
       );
@@ -781,10 +816,11 @@ function createWindow() {
   syncPetAnchor(initial);
   Menu.setApplicationMenu(null);
 
+  const initIcon = resolveAppIconPaths(APP_ROOT, cfg.appIcon);
   const options = {
     ...initial,
     title: '',
-    icon: fs.existsSync(ICON_ICO) ? ICON_ICO : ICON_PNG,
+    icon: fs.existsSync(initIcon.ico) ? initIcon.ico : (fs.existsSync(initIcon.png) ? initIcon.png : ICON_PNG),
     transparent: true,
     frame: false,
     roundedCorners: false,
@@ -809,8 +845,9 @@ function createWindow() {
   }
   petWindow = new BrowserWindow({...options, ...initial, show:false, skipTaskbar: true, focusable: false});
   controlWindow = new BrowserWindow({...options, ...dock, show:false, skipTaskbar: false,
-    // The audio analyser drives the visible stage even if the Dock is hidden.
-    webPreferences:{...options.webPreferences,backgroundThrottling:false}
+    // Allow Chromium to throttle the hidden Dock by default; temporarily disable only while
+    // audio beat detection, TTS lip-sync, or graceful farewell is actively running.
+    webPreferences:{...options.webPreferences,backgroundThrottling:true}
   });
   for (const [win, role] of [[petWindow,'pet'],[controlWindow,'control']]) {
     if (state.alwaysOnTop) win.setAlwaysOnTop(true,'screen-saver');
@@ -994,6 +1031,10 @@ app.whenReady().then(() => {
     controlPanelHeight = Math.max(110, Math.min(640, Math.round(h)));
     applyTouchControlHeight();
   });
+  ipcMain.on('control-bg-active', (e, active) => {
+    if (senderWindow(e) !== controlWindow || !controlWindow || controlWindow.isDestroyed()) return;
+    controlWindow.webContents.setBackgroundThrottling?.(!active);
+  });
   ipcMain.on('set-ignore-mouse', (e, ignore) => {
     const win = senderWindow(e);
     if (state.gameMode && win === petWindow) return;
@@ -1111,6 +1152,15 @@ app.whenReady().then(() => {
     reassertTopmost();
     return true;
   });
+  ipcMain.handle('list-app-icons', () =>
+    APP_ICONS.map((item) => ({
+      id: item.id,
+      code: item.code,
+      name: item.name,
+      previewUrl: toPetFileUrl(resolveAppIconPaths(APP_ROOT, item.id).png)
+    }))
+  );
+
   ipcMain.handle('pick-pmx-file', async () => {
     const result = await dialog.showOpenDialog(controlWindow, {
       title: tr('pmx'),

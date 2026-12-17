@@ -4,6 +4,7 @@ import { initControlDrag } from './ui/dock';
 import { TtsPlayer } from './pet/TtsClient';
 import { SystemAudioBeatDetector } from './pet/SystemAudioBeat';
 import type {
+  AppIconEntry,
   ChatMessage,
   ExpressionId,
   HistoryEntry,
@@ -14,6 +15,7 @@ import type {
   MotionId,
   PartAdjust,
   PetConfig,
+  RenderStyleId,
   ViewMode,
   VmdFileEntry
 } from './types';
@@ -21,6 +23,7 @@ import type {
 import { languages as LANG_META, localize, t, type Key } from './i18n';
 import { lines } from './content/reactions';
 import { configStore } from './state/config-store';
+import { ExpressionStateController } from './state/expression-state';
 import { shell } from './ui/shell';
 import { controlsFor } from './ui/viewport';
 import { initPanels } from './ui/panels';
@@ -95,18 +98,40 @@ async function bootstrap() {
   const uiRoot = document.getElementById('ui-root') as HTMLDivElement;
 
   let vmdCount = 0;
-  let expression:ExpressionId = 'normal';
-  function setExpression(value:ExpressionId) {
-    expression = value;
-    api.stage({type:'setExpression',args:[value]});
-  }
+  let beatActive = false;
+  let ttsActive = false;
+  let farewellRunning = false;
+  let controlBgKeepAlive = false;
+  let stageActive = true;
+  let controlPanelVisible = true;
+  const syncControlBgKeepAlive = () => {
+    const keepAlive = farewellRunning || (stageActive && (beatActive || ttsActive));
+    if (keepAlive === controlBgKeepAlive) return;
+    controlBgKeepAlive = keepAlive;
+    api.setBackgroundKeepAlive?.(keepAlive);
+  };
+
+  let syncExprButtonState = () => {};
+  const exprCtrl = new ExpressionStateController(({ expression: nextExpr, restoreBase, ttlMs }) => {
+    api.stage({
+      type: 'setExpression',
+      args: restoreBase && ttlMs ? [nextExpr, restoreBase, ttlMs] : [nextExpr]
+    });
+    syncExprButtonState();
+  });
   let finishLoad: ((error?:string)=>void) | undefined;
   let bubbleUntil = 0;
   function showBubble(text:string,duration=4000) {
     bubbleUntil = Date.now()+duration;
     api.stage({type:'bubble',text,duration});
   }
-  const ttsPlayer = new TtsPlayer((frame) => api.stage({type:'setLipSync',args:[frame]}));
+  const ttsPlayer = new TtsPlayer(
+    (frame) => api.stage({type:'setLipSync',args:[frame]}),
+    (active) => {
+      ttsActive = active;
+      syncControlBgKeepAlive();
+    }
+  );
   const config: PetConfig = await window.petAPI.loadConfig();
   let memoryState: MemoryState = await window.petAPI.memoryLoad();
 
@@ -238,26 +263,39 @@ async function bootstrap() {
   let draftLlmProfiles = config.llmProfiles.map((p) => ({ ...p }));
   let editingLlmId = config.activeLlmId || draftLlmProfiles[0]?.id || 'gemini';
 
-  // Expression buttons
-  const renderExprButtons = () => {
-    exprList.innerHTML = '';
-    const current = expression;
-    for (const item of EXPRESSIONS) {
-      const btn = document.createElement('button');
-      btn.className = `btn${current === item.id ? ' active' : ''}`;
-      btn.textContent = t(item.label);
-      btn.addEventListener('click', () => {
-        setExpression(item.id);
-        renderExprButtons();
-      });
-      exprList.appendChild(btn);
+  // Expression buttons (build once; toggle active class without rebuilding DOM on every touch)
+  const exprButtonEls = new Map<ExpressionId, HTMLButtonElement>();
+  syncExprButtonState = () => {
+    const active = exprCtrl.getActive();
+    for (const [id, btn] of exprButtonEls) {
+      btn.classList.toggle('active', active === id);
     }
+  };
+  const renderExprButtons = () => {
+    if (exprButtonEls.size === 0) {
+      exprList.innerHTML = '';
+      for (const item of EXPRESSIONS) {
+        const btn = document.createElement('button');
+        btn.className = 'btn';
+        btn.addEventListener('click', () => {
+          exprCtrl.setBase(item.id);
+        });
+        exprButtonEls.set(item.id, btn);
+        exprList.appendChild(btn);
+      }
+    }
+    for (const item of EXPRESSIONS) {
+      const btn = exprButtonEls.get(item.id);
+      if (btn) btn.textContent = t(item.label);
+    }
+    syncExprButtonState();
   };
   renderExprButtons();
 
   // Temporary reaction helper with synchronized cached TTS voice (head pat / face tap / body tap)
-  let reactionRestoreTimer: number | null = null;
   let reactionTtsBusy = false;
+  let lastTtsCheckAt = 0;
+  let ensureTtsStatus = async (): Promise<boolean> => ttsOnline;
 
   const speakReactionLine = async (cacheKey: string, text: string, lang: LanguageCode) => {
     if (reactionTtsBusy) return;
@@ -272,7 +310,8 @@ async function bootstrap() {
       }
 
       const profile = config.langProfiles[lang] || config.langProfiles.ja;
-      if (!ttsOnline || !profile?.refAudioPath) return;
+      if (!profile?.refAudioPath) return;
+      if (!(await ensureTtsStatus())) return;
 
       const ttsRes = await ttsPlayer.speak({
         text,
@@ -298,14 +337,13 @@ async function bootstrap() {
     motion: MotionId,
     durationMs = 3000
   ) => {
+    if (exprCtrl.isFarewell()) return;
     const lang: LanguageCode = config.activeLang || 'ja';
     const pool = lines(config,lang).REACTION_LINES[kind];
     const idx = Math.floor(Math.random() * pool.length);
     const line = pool[idx];
 
-    const prevExpr = expression;
-    setExpression(expr);
-    renderExprButtons();
+    exprCtrl.showTransient(expr, 'touch', durationMs);
     api.stage({type:'playMotion',args:[motion]});
     const readMs = Math.max(durationMs, calcReadingDurationMs(line, lang));
     showBubble(line, readMs);
@@ -313,14 +351,6 @@ async function bootstrap() {
     const activeVoiceId = (config.langProfiles[lang]?.activeVoiceId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
     const cacheKey = `react-${lang}-${activeVoiceId}-${kind}-${idx}`;
     speakReactionLine(cacheKey, line, lang);
-
-    if (reactionRestoreTimer) window.clearTimeout(reactionRestoreTimer);
-    reactionRestoreTimer = window.setTimeout(() => {
-      if (expression === expr && prevExpr !== expr) {
-        setExpression(prevExpr);
-        renderExprButtons();
-      }
-    }, durationMs);
   };
 
   const triggerHeadPet = async () => {
@@ -351,10 +381,10 @@ async function bootstrap() {
   }
 
   // Graceful farewell on quit (matches active language & voice)
-  let farewellRunning = false;
   window.petAPI.onFarewell(async () => {
     if (farewellRunning) return;
     farewellRunning = true;
+    syncControlBgKeepAlive();
 
     const lang: LanguageCode = config.activeLang || 'ja';
     const profile = config.langProfiles[lang] || config.langProfiles.ja;
@@ -363,7 +393,7 @@ async function bootstrap() {
     const cacheId = `farewell-${lang}-${voiceId}-${config.zhScript}`;
 
     uiRoot.hidden = true;
-    setExpression('smile');
+    exprCtrl.beginFarewell('smile');
     api.stage({type:'playMotion',args:['farewell']});
     showBubble(farewellText, 6000);
 
@@ -371,7 +401,7 @@ async function bootstrap() {
       const cached = await window.petAPI.audioCacheRead(`${cacheId}.wav`);
       if (cached.ok && cached.audioBase64) {
         await ttsPlayer.playBase64(cached.audioBase64);
-      } else if (ttsOnline && profile && profile.refAudioPath) {
+      } else if (profile && profile.refAudioPath && (await ensureTtsStatus())) {
         const ttsRes = await ttsPlayer.speak({
           text: farewellText,
           ttsUrl: config.ttsUrl,
@@ -419,6 +449,8 @@ async function bootstrap() {
   const beatDetector = new SystemAudioBeatDetector(
     (frame) => api.stage({type:'setMusicReaction',args:[frame.beat, frame.energy, frame.beatSide]}),
     (active) => {
+      beatActive = active;
+      syncControlBgKeepAlive();
       btnBeatReact.textContent = active ? t('音反応 ON') : t('音反応 OFF');
       btnBeatReact.classList.toggle('active', active);
     }
@@ -559,8 +591,8 @@ async function bootstrap() {
     if (outfitSwitching) return;
     const path = target?.pmxPath || (mode === 'startup' ? config.pmxPath : '');
     if (!target || !path) { toast(t('モデル読込失敗')); return; }
-    const previousExpression = expression;
     const snapshot = edit ? structuredClone(draftOutfits) : undefined;
+    let outfitOutRev: number | null = null;
     outfitSwitching = true;
     pending = target.id;
     for (const control of [saveOutfit,btnOutfitAdd,btnOutfitDel,cfgOutfitSelect,cfgOutfitName,btnPickPmx,btnReloadModel]) {
@@ -575,7 +607,7 @@ async function bootstrap() {
       if (mode === 'outfit') {
         // Keep the old model on stage while preparing its replacement.
         const outLine = lines(config, lang).OUTFIT_OUT_LINES;
-        setExpression('smile');
+        outfitOutRev = exprCtrl.showTransient('smile', 'outfit', 12000);
         api.stage({type:'playMotion',args:['walk']});
         showBubble(outLine, 2600);
         speakReactionLine(`outfit-out-${lang}-${voiceId}`, outLine, lang);
@@ -595,35 +627,21 @@ async function bootstrap() {
 
       if (mode === 'outfit') {
         const inLine = lines(config, lang).OUTFIT_IN_LINES;
-        setExpression('happy');
-        renderExprButtons();
+        exprCtrl.showTransient('happy', 'outfit', 3600);
         api.stage({type:'playMotion',args:['wave']});
         showBubble(inLine, 3800);
         speakReactionLine(`outfit-in-${lang}-${voiceId}`, inLine, lang);
-        window.setTimeout(() => {
-          if (expression === 'happy') {
-            setExpression('normal');
-            renderExprButtons();
-          }
-        }, 3600);
       } else if (mode === 'startup') {
         const enterLine = lines(config, lang).ENTER_LINES;
-        setExpression('smile');
-        renderExprButtons();
+        exprCtrl.showTransient('smile', 'startup', 3600);
         api.stage({type:'playMotion',args:['wave']});
         showBubble(enterLine, 3800);
         speakReactionLine(`enter-${lang}-${voiceId}`, enterLine, lang);
-        window.setTimeout(() => {
-          if (expression === 'smile') {
-            setExpression('normal');
-            renderExprButtons();
-          }
-        }, 3600);
       }
     } catch (err) {
       console.error(err);
       api.stage({type:'rollback'});
-      setExpression(previousExpression);
+      if (outfitOutRev !== null) exprCtrl.clearTransient('outfit', outfitOutRev);
       toast(t('モデル読込失敗') + ' · ' + String(err));
     } finally {
       outfitSwitching = false;
@@ -730,11 +748,58 @@ async function bootstrap() {
     await refreshDisplays();
   };
 
+  const appIconGrid = document.getElementById('app-icon-grid') as HTMLDivElement;
+  const appIconCurrent = document.getElementById('app-icon-current') as HTMLSpanElement;
+  let appIconList: AppIconEntry[] = [];
+
+  const syncAppIconSelection = (activeId: string) => {
+    const matched = appIconList.find((item) => item.id === activeId) || appIconList[0];
+    if (matched) appIconCurrent.textContent = `${matched.code} / ${String(appIconList.length).padStart(2, '0')}`;
+    appIconGrid.querySelectorAll<HTMLButtonElement>('.app-icon-tile').forEach((tile) => {
+      const selected = tile.dataset.iconId === (matched?.id ?? activeId);
+      tile.classList.toggle('active', selected);
+      tile.setAttribute('aria-checked', String(selected));
+    });
+  };
+
+  const refreshAppIcons = async () => {
+    if (!appIconGrid || typeof window.petAPI.listAppIcons !== 'function') return;
+    appIconList = await window.petAPI.listAppIcons();
+    appIconGrid.innerHTML = '';
+    const activeId = config.appIcon || '01';
+    for (const item of appIconList) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'app-icon-tile';
+      btn.dataset.iconId = item.id;
+      btn.setAttribute('role', 'radio');
+      btn.title = item.name;
+      const img = document.createElement('img');
+      img.src = item.previewUrl;
+      img.alt = item.name;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      const label = document.createElement('span');
+      label.textContent = item.code;
+      btn.append(img, label);
+      btn.onclick = async () => {
+        if ((config.appIcon || '01') === item.id) return;
+        syncAppIconSelection(item.id);
+        if (!await save({ appIcon: item.id })) {
+          syncAppIconSelection(config.appIcon || '01');
+        }
+      };
+      appIconGrid.appendChild(btn);
+    }
+    syncAppIconSelection(activeId);
+  };
+
   const lightOutfitSwitcher = document.getElementById('light-outfit-switcher') as HTMLDivElement;
   const btnPartReset = document.getElementById('btn-part-reset') as HTMLButtonElement;
 
   const DEFAULT_PART_ADJUST: PartAdjust = { brightness: 1.0, saturation: 1.0, rim: 1.0, specular: 1.0, glow: 1.0 };
   let activeMaterialPart: 'all' | MaterialPartId = 'all';
+  let activeRenderStyle: RenderStyleId = 'enhanced';
   const draftPartAdjusts: Partial<Record<MaterialPartId, PartAdjust>> = {};
 
   const getActiveOutfit = () =>
@@ -745,12 +810,49 @@ async function bootstrap() {
     return active?.lighting || config.lighting;
   };
 
+  type SliderPreset = Required<Omit<LightingConfig, 'parts' | 'renderStyle'>>;
   // Live lighting & material sliders + one-click look presets + per-part fine-tuning
-  const LOOK_PRESETS: Record<string, Required<Omit<LightingConfig, 'parts'>>> = {
-    standard: { brightness: 1.04, warmth: 0.06, rim: 0.95, contrast: 1.08, saturation: 1.14, skinSoft: 0.52, specular: 1.05, lightAngle: 28 },
-    game:     { brightness: 1.10, warmth: 0.08, rim: 1.18, contrast: 1.13, saturation: 1.22, skinSoft: 0.46, specular: 1.28, lightAngle: 35 },
-    soft:     { brightness: 1.08, warmth: 0.38, rim: 0.78, contrast: 0.98, saturation: 1.06, skinSoft: 0.84, specular: 0.72, lightAngle: 18 },
-    night:    { brightness: 0.88, warmth: -0.54, rim: 1.32, contrast: 1.1, saturation: 1.16, skinSoft: 0.48, specular: 1.18, lightAngle: -32 }
+  const LOOK_PRESETS_BY_STYLE: Record<'cel' | 'classic', Record<string, SliderPreset>> = {
+    cel: {
+      standard: { brightness: 1.04, warmth: 0.06, rim: 0.95, contrast: 1.08, saturation: 1.14, skinSoft: 0.52, specular: 1.05, lightAngle: 28 },
+      game:     { brightness: 1.10, warmth: 0.08, rim: 1.18, contrast: 1.13, saturation: 1.22, skinSoft: 0.46, specular: 1.28, lightAngle: 35 },
+      soft:     { brightness: 1.08, warmth: 0.38, rim: 0.78, contrast: 0.98, saturation: 1.06, skinSoft: 0.84, specular: 0.72, lightAngle: 18 },
+      night:    { brightness: 0.88, warmth: -0.54, rim: 1.32, contrast: 1.1, saturation: 1.16, skinSoft: 0.48, specular: 1.18, lightAngle: -32 }
+    },
+    classic: {
+      standard: { brightness: 1.0, warmth: 0.0, rim: 1.0, contrast: 1.04, saturation: 1.08, skinSoft: 0.55, specular: 1.0, lightAngle: 25 },
+      game:     { brightness: 1.08, warmth: 0.1, rim: 1.4, contrast: 1.12, saturation: 1.16, skinSoft: 0.65, specular: 1.35, lightAngle: 35 },
+      soft:     { brightness: 1.1, warmth: 0.25, rim: 0.85, contrast: 0.94, saturation: 1.02, skinSoft: 0.85, specular: 0.7, lightAngle: 15 },
+      night:    { brightness: 0.92, warmth: -0.45, rim: 1.5, contrast: 1.1, saturation: 1.1, skinSoft: 0.5, specular: 1.25, lightAngle: -30 }
+    }
+  };
+  const getStylePresets = (style: RenderStyleId) =>
+    style === 'classic' ? LOOK_PRESETS_BY_STYLE.classic : LOOK_PRESETS_BY_STYLE.cel;
+
+  const findMatchingPresetName = (l: LightingConfig, style: RenderStyleId): string | null => {
+    const table = getStylePresets(style);
+    for (const [name, p] of Object.entries(table)) {
+      if (
+        Math.abs(l.brightness - p.brightness) < 0.005 &&
+        Math.abs(l.warmth - p.warmth) < 0.005 &&
+        Math.abs(l.rim - p.rim) < 0.005 &&
+        Math.abs((l.contrast ?? p.contrast) - p.contrast) < 0.005 &&
+        Math.abs((l.saturation ?? p.saturation) - p.saturation) < 0.005 &&
+        Math.abs((l.skinSoft ?? p.skinSoft) - p.skinSoft) < 0.005 &&
+        Math.abs((l.specular ?? p.specular) - p.specular) < 0.005 &&
+        Math.abs((l.lightAngle ?? p.lightAngle) - p.lightAngle) < 0.5
+      ) {
+        return name;
+      }
+    }
+    return null;
+  };
+
+  const syncRenderStyleButtons = (style: RenderStyleId) => {
+    activeRenderStyle = style;
+    document.querySelectorAll<HTMLButtonElement>('#render-style-row .render-style-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.style === style);
+    });
   };
 
   const readLightingFromUI = (): LightingConfig => ({
@@ -762,6 +864,7 @@ async function bootstrap() {
     skinSoft: Number(cfgLightSkin.value),
     specular: Number(cfgLightSpec.value),
     lightAngle: Number(cfgLightAngle.value),
+    renderStyle: activeRenderStyle,
     parts: { ...draftPartAdjusts }
   });
 
@@ -780,26 +883,33 @@ async function bootstrap() {
   };
 
   const syncLightingInputs = (l?: Partial<LightingConfig>) => {
-    cfgLightBright.value = String(l?.brightness ?? LOOK_PRESETS.standard.brightness);
-    cfgLightWarm.value = String(l?.warmth ?? LOOK_PRESETS.standard.warmth);
-    cfgLightRim.value = String(l?.rim ?? LOOK_PRESETS.standard.rim);
-    cfgLightContrast.value = String(l?.contrast ?? LOOK_PRESETS.standard.contrast);
-    cfgLightSat.value = String(l?.saturation ?? LOOK_PRESETS.standard.saturation);
-    cfgLightSkin.value = String(l?.skinSoft ?? LOOK_PRESETS.standard.skinSoft);
-    cfgLightSpec.value = String(l?.specular ?? LOOK_PRESETS.standard.specular);
-    cfgLightAngle.value = String(l?.lightAngle ?? LOOK_PRESETS.standard.lightAngle);
+    const style: RenderStyleId =
+      l?.renderStyle === 'classic' || l?.renderStyle === 'cel' || l?.renderStyle === 'enhanced'
+        ? l.renderStyle
+        : 'enhanced';
+    syncRenderStyleButtons(style);
+    const std = getStylePresets(style).standard;
+    cfgLightBright.value = String(l?.brightness ?? std.brightness);
+    cfgLightWarm.value = String(l?.warmth ?? std.warmth);
+    cfgLightRim.value = String(l?.rim ?? std.rim);
+    cfgLightContrast.value = String(l?.contrast ?? std.contrast);
+    cfgLightSat.value = String(l?.saturation ?? std.saturation);
+    cfgLightSkin.value = String(l?.skinSoft ?? std.skinSoft);
+    cfgLightSpec.value = String(l?.specular ?? std.specular);
+    cfgLightAngle.value = String(l?.lightAngle ?? std.lightAngle);
   };
 
   const applyLightingFromUI = () => {
     const lighting = readLightingFromUI();
+    const std = getStylePresets(activeRenderStyle).standard;
     cfgLightBrightVal.textContent = lighting.brightness.toFixed(2);
     cfgLightWarmVal.textContent = lighting.warmth.toFixed(2);
     cfgLightRimVal.textContent = lighting.rim.toFixed(2);
-    cfgLightContrastVal.textContent = (lighting.contrast ?? LOOK_PRESETS.standard.contrast).toFixed(2);
-    cfgLightSatVal.textContent = (lighting.saturation ?? LOOK_PRESETS.standard.saturation).toFixed(2);
-    cfgLightSkinVal.textContent = (lighting.skinSoft ?? LOOK_PRESETS.standard.skinSoft).toFixed(2);
-    cfgLightSpecVal.textContent = (lighting.specular ?? LOOK_PRESETS.standard.specular).toFixed(2);
-    cfgLightAngleVal.textContent = `${Math.round(lighting.lightAngle ?? LOOK_PRESETS.standard.lightAngle)}°`;
+    cfgLightContrastVal.textContent = (lighting.contrast ?? std.contrast).toFixed(2);
+    cfgLightSatVal.textContent = (lighting.saturation ?? std.saturation).toFixed(2);
+    cfgLightSkinVal.textContent = (lighting.skinSoft ?? std.skinSoft).toFixed(2);
+    cfgLightSpecVal.textContent = (lighting.specular ?? std.specular).toFixed(2);
+    cfgLightAngleVal.textContent = `${Math.round(lighting.lightAngle ?? std.lightAngle)}°`;
     api.stage({type:'setLighting',args:[lighting]});
   };
 
@@ -909,11 +1019,32 @@ async function bootstrap() {
     };
   });
 
+  document.querySelectorAll<HTMLButtonElement>('#render-style-row .render-style-btn').forEach((btn) => {
+    btn.onclick = async () => {
+      const nextStyle = btn.dataset.style as RenderStyleId | undefined;
+      if (nextStyle !== 'enhanced' && nextStyle !== 'cel' && nextStyle !== 'classic') return;
+      if (nextStyle === activeRenderStyle) return;
+      const prevStyle = activeRenderStyle;
+      const currentLighting = readLightingFromUI();
+      const matchedPreset = findMatchingPresetName(currentLighting, prevStyle);
+      syncRenderStyleButtons(nextStyle);
+      if (matchedPreset) {
+        const nextPreset = getStylePresets(nextStyle)[matchedPreset];
+        if (nextPreset) syncLightingInputs({ ...nextPreset, renderStyle: nextStyle });
+      }
+      applyLightingFromUI();
+      const fullLighting = readLightingFromUI();
+      if (!await saveActiveOutfitLighting(fullLighting)) {
+        loadLightingForActiveOutfit();
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLButtonElement>('.look-preset').forEach((btn) => {
     btn.onclick = async () => {
-      const preset = LOOK_PRESETS[btn.dataset.preset || 'standard'];
+      const preset = getStylePresets(activeRenderStyle)[btn.dataset.preset || 'standard'];
       if (!preset) return;
-      syncLightingInputs(preset);
+      syncLightingInputs({ ...preset, renderStyle: activeRenderStyle });
       applyLightingFromUI();
       const fullLighting = readLightingFromUI();
       if (!await saveActiveOutfitLighting(fullLighting)) {
@@ -1218,6 +1349,7 @@ async function bootstrap() {
     const status = t(online ? 'TTS接続中' : 'TTS未起動');
     if (url === config.ttsUrl) {
       ttsOnline = online;
+      lastTtsCheckAt = Date.now();
       ttsDot.classList.toggle('online', online);
       ttsStatus.textContent = status;
     }
@@ -1227,40 +1359,63 @@ async function bootstrap() {
     }
     return online;
   };
+  ensureTtsStatus = async () => {
+    if (Date.now() - lastTtsCheckAt < 15000) return ttsOnline;
+    return checkTts(config.ttsUrl);
+  };
   cfgUrl.oninput = () => {
     cfgDot.classList.remove('online');
     cfgStatus.textContent = t(validUrl(cfgUrl.value.trim()) ? 'checkingTts' : '無効なURL');
   };
-  const refreshServiceHealth = async () => {
-    const draftUrl = cfgUrl.value.trim();
-    if (!validUrl(draftUrl)) cfgStatus.textContent = t('無効なURL');
-    const [llmRes] = await Promise.all([
-      api.llmHealth(config.llmUrl),
-      checkTts(config.ttsUrl),
-      draftUrl !== config.ttsUrl && validUrl(draftUrl) && checkTts(draftUrl)
-    ]);
-    const wasStarting = llmStarting;
-    llmOnline = llmRes.online;
-    if (llmOnline) llmStarting = false;
-
-    llmDot.classList.toggle('online', llmRes.online);
-    if (llmRes.isCloud) {
-      llmStatus.textContent = llmRes.online ? t('クラウド接続') : t('API Key未設定');
-      btnToggleLlm.style.display = 'none';
-    } else {
-      llmStatus.textContent = llmRes.online ? t('LLM接続中') : llmStarting ? t('LLM読込中...') : t('LLM未起動');
-      btnToggleLlm.style.display = '';
-      btnToggleLlm.textContent = llmRes.online ? t('LLM停止') : llmStarting ? t('読込中...') : t('LLM起動');
-      btnToggleLlm.disabled = llmStarting;
-      btnToggleLlm.classList.toggle('active', llmRes.online);
+  let healthInFlight = false;
+  let healthTimer: number | null = null;
+  const scheduleHealthPoll = () => {
+    if (healthTimer !== null) {
+      window.clearTimeout(healthTimer);
+      healthTimer = null;
     }
+    if (!controlPanelVisible || farewellRunning) return;
+    healthTimer = window.setTimeout(() => {
+      healthTimer = null;
+      void refreshServiceHealth();
+    }, 3000);
+  };
+  const refreshServiceHealth = async () => {
+    if (healthInFlight) return;
+    healthInFlight = true;
+    try {
+      const draftUrl = cfgUrl.value.trim();
+      if (!validUrl(draftUrl)) cfgStatus.textContent = t('無効なURL');
+      const [llmRes] = await Promise.all([
+        api.llmHealth(config.llmUrl),
+        checkTts(config.ttsUrl),
+        draftUrl !== config.ttsUrl && validUrl(draftUrl) && checkTts(draftUrl)
+      ]);
+      const wasStarting = llmStarting;
+      llmOnline = llmRes.online;
+      if (llmOnline) llmStarting = false;
 
-    if (wasStarting && llmOnline) {
-      toast(t('LLM接続中'));
+      llmDot.classList.toggle('online', llmRes.online);
+      if (llmRes.isCloud) {
+        llmStatus.textContent = llmRes.online ? t('クラウド接続') : t('API Key未設定');
+        btnToggleLlm.style.display = 'none';
+      } else {
+        llmStatus.textContent = llmRes.online ? t('LLM接続中') : llmStarting ? t('LLM読込中...') : t('LLM未起動');
+        btnToggleLlm.style.display = '';
+        btnToggleLlm.textContent = llmRes.online ? t('LLM停止') : llmStarting ? t('読込中...') : t('LLM起動');
+        btnToggleLlm.disabled = llmStarting;
+        btnToggleLlm.classList.toggle('active', llmRes.online);
+      }
+
+      if (wasStarting && llmOnline) {
+        toast(t('LLM接続中'));
+      }
+    } finally {
+      healthInFlight = false;
+      scheduleHealthPoll();
     }
   };
-  refreshServiceHealth();
-  window.setInterval(refreshServiceHealth, 3000);
+  void refreshServiceHealth();
 
   btnToggleLlm.addEventListener('click', async () => {
     if (llmStarting) return;
@@ -1357,10 +1512,11 @@ async function bootstrap() {
     }
 
     if (msg) {
-      setExpression('smile');
+      const readMs = calcReadingDurationMs(msg, lang);
+      exprCtrl.showTransient('smile', 'reminder', Math.max(4200, readMs));
       api.stage({type:'playMotion',args:['wave']});
-      showBubble(msg, calcReadingDurationMs(msg, lang));
-      if (ttsOnline && profile?.refAudioPath) {
+      showBubble(msg, readMs);
+      if (profile?.refAudioPath && (await ensureTtsStatus())) {
         ttsPlayer.speak({
           text: msg,
           ttsUrl: config.ttsUrl,
@@ -1463,17 +1619,17 @@ async function bootstrap() {
     btn.textContent = t('再生中…');
 
     try {
+      const lang: LanguageCode = ['zh', 'ja', 'en', 'ko'].includes(entry.lang) ? entry.lang : 'ja';
+      const bubbleText = entry.subtitle ? `${entry.speech}\n${entry.subtitle}` : entry.speech;
+      const readMs = calcReadingDurationMs(bubbleText, lang);
       if (entry.expression && VALID_EXPRESSIONS.has(entry.expression as ExpressionId)) {
-        setExpression(entry.expression as ExpressionId);
-        renderExprButtons();
+        exprCtrl.showTransient(entry.expression as ExpressionId, 'replay', Math.max(3600, readMs));
       }
       const nextMotion =
         entry.motion && VALID_MOTIONS.has(entry.motion as MotionId) ? (entry.motion as MotionId) : 'nod';
       api.stage({type:'playMotion',args:[nextMotion === 'none' ? 'nod' : nextMotion]});
 
-      const lang: LanguageCode = ['zh', 'ja', 'en', 'ko'].includes(entry.lang) ? entry.lang : 'ja';
-      const bubbleText = entry.subtitle ? `${entry.speech}\n${entry.subtitle}` : entry.speech;
-      showBubble(bubbleText, calcReadingDurationMs(bubbleText, lang));
+      showBubble(bubbleText, readMs);
 
       if (entry.audioFile) {
         const cached = await window.petAPI.audioCacheRead(entry.audioFile);
@@ -1484,7 +1640,7 @@ async function bootstrap() {
       }
 
       // If TTS is offline, gracefully replay text + expression + motion without error
-      if (!ttsOnline) return;
+      if (!(await ensureTtsStatus())) return;
 
       const profile = config.langProfiles[lang] || config.langProfiles.ja;
       if (!profile.refAudioPath) return;
@@ -1621,11 +1777,12 @@ async function bootstrap() {
     const activeLang = config.activeLang || 'ja';
     const profile = config.langProfiles[activeLang] || config.langProfiles.ja;
 
+    const chatStartRev = exprCtrl.getRevision();
     try {
       let speakText = text;
       let subtitleText = '';
       let bubbleText = text;
-      let chosenExpr: ExpressionId = expression;
+      let chosenExpr: ExpressionId = exprCtrl.getBase();
       let chosenMotion: MotionId = 'nod';
 
       if (chatMode === 'ai') {
@@ -1652,16 +1809,16 @@ async function bootstrap() {
         chatHistory.push({ role: 'assistant', content: llmRes.raw || speakText });
         if (chatHistory.length > 14) chatHistory = chatHistory.slice(-14);
 
+        const readMs = calcReadingDurationMs(bubbleText, activeLang);
         if (llmRes.expression && VALID_EXPRESSIONS.has(llmRes.expression as ExpressionId)) {
           chosenExpr = llmRes.expression as ExpressionId;
-          setExpression(chosenExpr);
-          renderExprButtons();
+          exprCtrl.showTransient(chosenExpr, 'chat', Math.max(4500, readMs), chatStartRev);
         }
 
         chosenMotion =
           llmRes.motion && VALID_MOTIONS.has(llmRes.motion as MotionId) ? (llmRes.motion as MotionId) : 'nod';
         talkInput.value = '';
-        showBubble(bubbleText, calcReadingDurationMs(bubbleText, activeLang));
+        showBubble(bubbleText, readMs);
         api.stage({type:'playMotion',args:[chosenMotion === 'none' ? 'nod' : chosenMotion]});
 
         // Refresh affection & any newly learned short memory fact
@@ -1865,13 +2022,25 @@ async function bootstrap() {
     config.gameMode = state.gameMode;
     config.petHidden = state.petHidden;
     config.alwaysOnTop = state.alwaysOnTop;
+    stageActive = state.active;
+    const nextControlVisible = Boolean(state.controlVisible && !state.appHidden);
+    const becameVisible = nextControlVisible && !controlPanelVisible;
+    controlPanelVisible = nextControlVisible;
+    if (!controlPanelVisible && healthTimer !== null) {
+      window.clearTimeout(healthTimer);
+      healthTimer = null;
+    } else if (becameVisible) {
+      void refreshServiceHealth();
+    }
     controls.label();
     beatDetector.pauseAnalysis(!state.active);
     ttsPlayer.pauseAnalysis(!state.active);
+    syncControlBgKeepAlive();
   };
   api.onRuntime(apply);
   api.onReport(event=>{
     switch (event.type) {
+      case 'ready': exprCtrl.sync(); break;
       case 'loaded': finishLoad?.(event.error); break;
       case 'head': void triggerHeadPet(); break;
       case 'face': triggerFaceTap(); break;
@@ -1890,6 +2059,7 @@ async function bootstrap() {
   api.stage({ type: 'setVmdVolume', args: [initVmdVol] });
   await refreshVmdLibrary(config.vmdDir);
   await refreshDisplays();
+  await refreshAppIcons();
 }
 
 if (new URLSearchParams(location.search).get('window') === 'pet') void import('./stage').then(m=>m.start());

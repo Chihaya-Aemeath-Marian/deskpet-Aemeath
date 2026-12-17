@@ -28,6 +28,8 @@ export interface LlmProfile {
 
 export type MaterialPartId = 'face' | 'eye' | 'skin' | 'hair' | 'cloth' | 'accent';
 
+export type RenderStyleId = 'enhanced' | 'cel' | 'classic';
+
 export interface PartAdjust {
   brightness: number; // 0.6 .. 1.5 (default 1.0)
   saturation: number; // 0.5 .. 1.6 (default 1.0)
@@ -45,6 +47,7 @@ export interface LightingConfig {
   skinSoft?: number;  // 0 .. 1.0 (default 0.55)
   specular?: number;  // 0 .. 2.0 (default 1.0)
   lightAngle?: number;// -90 .. +90 deg (default 25)
+  renderStyle?: RenderStyleId;
   parts?: Partial<Record<MaterialPartId, PartAdjust>>;
 }
 
@@ -86,6 +89,13 @@ export interface DisplayInfo {
   active: boolean;
 }
 
+export interface AppIconEntry {
+  id: string;
+  code: string;
+  name: string;
+  previewUrl: string;
+}
+
 export interface VmdFileEntry {
   name: string;
   path: string;
@@ -113,6 +123,7 @@ export interface PetConfig {
   petHidden?: boolean;
   uiLang: LanguageCode;
   theme: 'snow' | 'cosmos';
+  appIcon?: string;
   zhScript: 'zh-Hans' | 'zh-Hant';
   pmxPath: string;
   activeOutfitId: string;
@@ -243,6 +254,7 @@ export interface PetAPI {
   setWindowSize: (width: number, height: number) => Promise<Partial<PetConfig>>;
   listDisplays: () => Promise<DisplayInfo[]>;
   moveToDisplay: (displayId: number, targetRole?: 'pet' | 'control') => Promise<boolean>;
+  listAppIcons?: () => Promise<AppIconEntry[]>;
   pickPmxFile: () => Promise<string | null>;
   pickAudioFile: () => Promise<string | null>;
   pickGptSovitsDir: () => Promise<string | null>;
@@ -271,6 +283,7 @@ export interface PetAPI {
   hideControls: () => void;
   hideWindow: () => void;
   setPanelHeight?: (height: number) => void;
+  setBackgroundKeepAlive?: (active: boolean) => void;
   onResizeSaved: (cb: (ok: boolean) => void) => void;
   onFocusChat: (cb: () => void) => void;
   onFarewell: (cb: () => void) => void;
