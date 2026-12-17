@@ -120,6 +120,14 @@ export const shell = `
         <button id="btn-display-refresh" class="btn" data-text="更新"></button>
       </div>
 
+      <div class="row wrap" id="fps-row" style="align-items:center;">
+        <span class="label" data-text="フレームレート"></span>
+        <button class="btn fps-preset" data-fps="30">30</button>
+        <button class="btn fps-preset" data-fps="60">60</button>
+        <button class="btn fps-preset" data-fps="120">120</button>
+        <span class="status-text" data-text="ゲーム時30FPS"></span>
+      </div>
+
       <div class="app-icon-picker">
         <div class="row" style="align-items:center;">
           <span class="label" data-text="アプリアイコン"></span>

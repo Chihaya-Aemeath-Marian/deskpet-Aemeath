@@ -225,6 +225,19 @@ test('scheduler skips full idle updates, holds activity and caps pixel cost',()=
   assert.ok(s.dpr(420,620,2,5400)>1);
   const ratio=s.dpr(1680,1240,2,5600);
   assert.ok(1680*1240*ratio*ratio<=1900001);
+  // Target FPS selector (30 / 60 / 120) and Game Mode 30 FPS lock
+  const count120 = start=>Array.from({length:120},(_,i)=>s.due(start+i*1000/120,true)).filter(Boolean).length;
+  s.setTargetFps(120);
+  assert.equal(count120(10000),120);
+  s.setTargetFps(60);
+  assert.equal(count120(12000),60);
+  s.setTargetFps(30);
+  assert.equal(count120(14000),30);
+  s.setTargetFps(120);
+  s.setGameMode(true);
+  assert.equal(count120(16000),30);
+  s.setGameMode(false);
+  assert.equal(count120(18000),120);
 });
 
 test('failed texture rejects a parsed outfit and releases the candidate',async()=>{

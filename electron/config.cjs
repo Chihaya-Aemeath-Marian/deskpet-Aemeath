@@ -158,6 +158,7 @@ const DEFAULT_CONFIG = {
   llmModel: DEFAULT_LLM_PROFILES[0].model,
   llmApiKey: '',
   viewMode: 'full',
+  targetFps: 60,
   alwaysOnTop: true,
   windowWidth: 420,
   windowHeight: 620
@@ -361,6 +362,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     llmModel: activeLlm.model || merged.llmModel,
     llmApiKey: activeLlm.apiKey ?? merged.llmApiKey,
     viewMode: merged.viewMode,
+    targetFps: merged.targetFps === 30 || merged.targetFps === 120 ? merged.targetFps : 60,
     alwaysOnTop: merged.alwaysOnTop,
     ...(Number.isFinite(merged.controlX) && Number.isFinite(merged.controlY)
       ? {controlX: merged.controlX, controlY: merged.controlY} : {}),

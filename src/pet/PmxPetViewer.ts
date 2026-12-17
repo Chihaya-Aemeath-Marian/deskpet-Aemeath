@@ -1198,6 +1198,12 @@ export class PmxPetViewer extends PmxRig {
 
   public setGameMode(enabled: boolean): void {
     this.gameMode = enabled;
+    this.scheduler.setGameMode(enabled);
+  }
+
+  public setTargetFps(fps: 30 | 60 | 120): void {
+    this.scheduler.setTargetFps(fps);
+    this.scheduler.wake(performance.now());
   }
 
   public async playRandomVmd(maxDurationSec = 14): Promise<string | null> {
@@ -1205,6 +1211,54 @@ export class PmxPetViewer extends PmxRig {
     const pick = this.vmdFiles[Math.floor(Math.random() * this.vmdFiles.length)];
     const ok = await this.playVmd(pick.path, pick.name, maxDurationSec);
     return ok ? pick.name : null;
+  }
+
+  private enableSmoothVmdInterpolation(clip: THREE.AnimationClip): void {
+    for (const track of clip.tracks) {
+      const origFactory = track.createInterpolant;
+      if (typeof origFactory !== 'function') continue;
+      track.createInterpolant = function smoothVmdFactory(this: THREE.KeyframeTrack, result?: Float32Array) {
+        const interpolant = (origFactory as any).call(this, result);
+        if (interpolant && typeof interpolant.interpolate_ === 'function' && interpolant.interpolationParams) {
+          const origInterpolate = interpolant.interpolate_.bind(interpolant);
+          interpolant.interpolate_ = function (i1: number, t0: number, t: number, t1: number) {
+            // MMDLoader forces weight=0 whenever consecutive keyframes are 1 frame (1/30s) apart,
+            // locking baked/mocap 30fps VMDs to stepped 30fps even on 60/120Hz displays.
+            // Smoothly SLERP/lerp those 1-frame spans while preserving genuine teleport cuts.
+            const dtSpan = t1 - t0;
+            if (dtSpan > 1e-5 && dtSpan < (1 / 30) * 1.5) {
+              const values = this.sampleValues;
+              const stride = this.valueSize;
+              const res = this.resultBuffer;
+              const offset1 = i1 * stride;
+              const offset0 = offset1 - stride;
+              const w = Math.max(0, Math.min(1, (t - t0) / dtSpan));
+              if (stride === 4) {
+                THREE.Quaternion.slerpFlat(res, 0, values, offset0, values, offset1, w);
+                return res;
+              }
+              if (stride === 3) {
+                const dx = values[offset1] - values[offset0];
+                const dy = values[offset1 + 1] - values[offset0 + 1];
+                const dz = values[offset1 + 2] - values[offset0 + 2];
+                if (dx * dx + dy * dy + dz * dz <= 6.25) {
+                  res[0] = values[offset0] + dx * w;
+                  res[1] = values[offset0 + 1] + dy * w;
+                  res[2] = values[offset0 + 2] + dz * w;
+                  return res;
+                }
+              }
+              if (stride === 1) {
+                res[0] = values[offset0] + (values[offset1] - values[offset0]) * w;
+                return res;
+              }
+            }
+            return origInterpolate(i1, t0, t, t1);
+          };
+        }
+        return interpolant;
+      };
+    }
   }
 
   public async playVmd(winPath: string, displayName?: string, maxDurationSec = 18): Promise<boolean> {
@@ -1227,6 +1281,7 @@ export class PmxPetViewer extends PmxRig {
           );
         });
         if (this.mesh !== owner || gen !== this.vmdLoadGen) return false;
+        this.enableSmoothVmdInterpolation(clip);
         this.vmdClipCache.set(winPath, clip);
       }
 
@@ -1285,6 +1340,7 @@ export class PmxPetViewer extends PmxRig {
               );
             });
             if (this.mesh !== owner || gen !== this.vmdLoadGen) return false;
+            this.enableSmoothVmdInterpolation(propClip);
             this.vmdPropClipCache.set(propKey, propClip);
           }
         } catch (propErr) {

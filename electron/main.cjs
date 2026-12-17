@@ -40,6 +40,7 @@ function applyTouchControlHeight() {
   const next = { x: b.x, y: nextY, width: lockedSize.control.width, height: targetH };
   lockedSize.control.height = targetH;
   controlWindow.setBounds(next);
+  requestFrameStrip([controlWindow]);
 }
 function syncPetTouchMode() {
   if (state.gameMode) return;
@@ -58,8 +59,8 @@ function notifyResize(ok) {
   }
   resizing = false;
 }
-function queueBounds(win) {
-  const {x, y} = win.getBounds();
+function queueBounds(win, knownRect) {
+  const {x, y} = knownRect || win.getBounds();
   geometry = win === controlWindow
     ? {...geometry, controlX:x, controlY:y}
     : {...geometry, windowWidth: lockedSize.pet.width, windowHeight: lockedSize.pet.height, windowX: x, windowY: y };
@@ -71,6 +72,7 @@ function flushBounds() {
   try {
     saveConfig(geometry);
     notifyResize(true);
+    syncPetTouchMode();
   } catch (err) {
     console.error('Window settings', err);
     notifyResize(false);
@@ -340,7 +342,7 @@ function cleanupAudioCache(clearAll = false) {
 
 const {visibility, stageConfig, dockBounds, characterMenu} = require('./windows.cjs');
 const {startFullscreenWatch} = require('./fullscreen-watch.cjs');
-let petWindow, controlWindow;
+let petWindow, controlWindow, menuHostWindow;
 let petAnchor = null;
 function syncPetAnchor(rect) {
   if (!rect) return;
@@ -416,12 +418,13 @@ function applyGameMode(enabled) {
   }
   reassertTopmost();
   if (process.platform === 'win32') {
+    const targets = [petWindow, controlWindow].filter(w => w && !w.isDestroyed());
+    requestFrameStrip(targets, true);
     for (const id of gameModeStripTimers) clearTimeout(id);
-    gameModeStripTimers = [100, 450].map(delay =>
+    gameModeStripTimers = [80, 320].map(delay =>
       setTimeout(() => {
-        if (petWindow && !petWindow.isDestroyed()) {
-          void stripWin32Caption([petWindow]).then(() => reassertTopmost());
-        }
+        const live = [petWindow, controlWindow].filter(w => w && !w.isDestroyed());
+        if (live.length) void stripWin32Caption(live).then(() => reassertTopmost());
       }, delay)
     );
   }
@@ -507,6 +510,32 @@ function revealWindow() {
   state.controlVisible = true;
   recoverDisplays();
   syncWindows();
+}
+function getMenuHostWindow() {
+  if (menuHostWindow && !menuHostWindow.isDestroyed()) return menuHostWindow;
+  const pt = typeof screen.getCursorScreenPoint === 'function' ? screen.getCursorScreenPoint() : { x: 0, y: 0 };
+  menuHostWindow = new BrowserWindow({
+    x: pt.x,
+    y: pt.y,
+    width: 1,
+    height: 1,
+    title: '',
+    frame: false,
+    transparent: true,
+    roundedCorners: false,
+    autoHideMenuBar: true,
+    hasShadow: false,
+    resizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: true,
+    show: false,
+    opacity: 0,
+    backgroundColor: '#00000000'
+  });
+  menuHostWindow.setAlwaysOnTop(true, 'screen-saver');
+  menuHostWindow.setIgnoreMouseEvents(true);
+  return menuHostWindow;
 }
 function createTray() {
   const trayPath = resolveAppIconPaths(APP_ROOT, loadConfig().appIcon).png;
@@ -715,7 +744,7 @@ function launchGptSovitsApi() {
 
 // Coalesce both windows in one event-loop turn. Only a native style rewrite
 // needs another check after a plain setBounds. Never overlap helper processes.
-const {stripWin32Caption} = require('./win32-frame.cjs');
+const {stripWin32Caption, warmupFrameWorker, closeFrameWorker} = require('./win32-frame.cjs');
 const immediateFrames = new Set();
 const delayedFrames = new Set();
 let frameTimer;
@@ -725,8 +754,9 @@ async function flushFrameChecks() {
   if (checkingFrames) return;
   try {
     while (immediateFrames.size) {
-      const batch = [...immediateFrames];
+      const batch = [...immediateFrames].filter(w => w && !w.isDestroyed());
       immediateFrames.clear();
+      if (!batch.length) continue;
       checkingFrames = new Set(batch);
       await stripWin32Caption(batch);
     }
@@ -738,42 +768,45 @@ async function flushFrameChecks() {
   }
 }
 
+function requestFrameStrip(wins, immediate = true, followUpMs = 60) {
+  if (process.platform !== 'win32') return;
+  const live = wins.filter(w => w && !w.isDestroyed());
+  if (!live.length) return;
+  if (immediate) {
+    if (!immediateFrames.size) queueMicrotask(flushFrameChecks);
+    for (const w of live) immediateFrames.add(w);
+  }
+  if (followUpMs > 0) {
+    for (const w of live) delayedFrames.add(w);
+    clearTimeout(frameTimer);
+    frameTimer = setTimeout(() => {
+      for (const pending of delayedFrames) immediateFrames.add(pending);
+      delayedFrames.clear();
+      void flushFrameChecks();
+    }, followUpMs);
+  }
+}
+
 function guardWindowFrame(win) {
   if (process.platform !== 'win32') return;
   win.removeMenu();
   win.setMenuBarVisibility(false);
-  const recheck = () => {
-    delayedFrames.add(win);
-    clearTimeout(frameTimer);
-    frameTimer = setTimeout(() => {
-      for (const pending of delayedFrames) immediateFrames.add(pending);
-      delayedFrames.clear();
-      void flushFrameChecks();
-    }, 120);
-  };
-  const check = () => {
-    if (!immediateFrames.size) queueMicrotask(flushFrameChecks);
-    immediateFrames.add(win);
-    recheck();
-  };
-  const checkAll = () => {
-    for (const w of [petWindow, controlWindow]) {
-      if (w && !w.isDestroyed()) delayedFrames.add(w);
-    }
-    clearTimeout(frameTimer);
-    frameTimer = setTimeout(() => {
-      for (const pending of delayedFrames) immediateFrames.add(pending);
-      delayedFrames.clear();
-      void flushFrameChecks();
-    }, 80);
-  };
+  const recheck = (delay = 60) => requestFrameStrip([win], false, delay);
+  const check = () => requestFrameStrip([win], true, 120);
+  const checkAll = () => requestFrameStrip([petWindow, controlWindow], true, 80);
   win.once('ready-to-show', check);
   win.on('show', check);
   win.on('restore', check);
+  win.on('focus', checkAll);
   win.on('blur', checkAll);
+  // Windows can repaint a non-client caption bar during focus/blur/activation transitions
+  // even when GWL_STYLE looks unchanged. Coalesce immediately with SWP_NOACTIVATE.
+  win.hookWindowMessage(0x0086 /* WM_NCACTIVATE */, () => {
+    if (!checkingFrames?.has(win)) requestFrameStrip([win], true, 60);
+  });
   // Only re-strip if GWL_STYLE actually changed.
   win.hookWindowMessage(0x007D /* WM_STYLECHANGED */, wParam => {
-    if (!checkingFrames?.has(win) && wParam.readInt32LE() === -16 /* GWL_STYLE */) recheck();
+    if (!checkingFrames?.has(win) && wParam.readInt32LE() === -16 /* GWL_STYLE */) recheck(60);
   });
 }
 
@@ -814,6 +847,7 @@ function resizeWindowAnchored(win, nextW, nextH) {
 }
 
 function createWindow() {
+  warmupFrameWorker?.();
   const cfg = loadConfig();
   const workArea = screen.getPrimaryDisplay().workArea;
   const w = cfg.windowWidth || 420;
@@ -1017,20 +1051,16 @@ app.whenReady().then(() => {
       reset:()=>sendStage({type:'reset'}),
       hideToTray:()=>{ state.appHidden = true; syncWindows(); }
     }));
-    const useControl = controlWindow && !controlWindow.isDestroyed() && controlWindow.isVisible();
-    if (useControl) {
-      controlWindow.focus();
-      return new Promise(resolve => menu.popup({window: controlWindow, callback: () => resolve()}));
-    }
-    petWindow.setFocusable(true);
-    petWindow.focus();
+    const host = getMenuHostWindow();
+    const pt = typeof screen.getCursorScreenPoint === 'function' ? screen.getCursorScreenPoint() : { x: 0, y: 0 };
+    host.setBounds({ x: pt.x, y: pt.y, width: 1, height: 1 });
+    if (typeof host.show === 'function') host.show();
+    else host.showInactive();
+    host.focus();
     return new Promise(resolve => menu.popup({
-      window: petWindow,
+      window: host,
       callback: () => {
-        if (!petWindow.isDestroyed()) {
-          petWindow.setFocusable(false);
-          setTimeout(() => { if (!petWindow.isDestroyed()) void stripWin32Caption([petWindow]); }, 60);
-        }
+        if (host && !host.isDestroyed()) host.hide();
         resolve();
       }
     }));
@@ -1067,9 +1097,8 @@ app.whenReady().then(() => {
     win.setBounds(next);
     if (win === petWindow) {
       syncPetAnchor(next);
-      syncPetTouchMode();
     }
-    queueBounds(win);
+    queueBounds(win, next);
   });
   ipcMain.handle('set-window-size', (e, width, height) => {
     if (senderWindow(e) !== petWindow) throw Error('Stage only');
@@ -1159,8 +1188,10 @@ app.whenReady().then(() => {
         queueBounds(controlWindow);
       }
       reassertTopmost();
+      requestFrameStrip([petWindow, controlWindow], true, 60);
     }, 60);
     reassertTopmost();
+    requestFrameStrip([petWindow, controlWindow], true, 60);
     return true;
   });
   ipcMain.handle('list-app-icons', () =>
@@ -1602,11 +1633,16 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   stopFullscreenWatch();
+  closeFrameWorker?.();
   globalShortcut.unregisterAll();
 });
 
 app.on('before-quit', () => {
   flushBounds();
+  if (menuHostWindow && !menuHostWindow.isDestroyed()) {
+    menuHostWindow.destroy();
+    menuHostWindow = null;
+  }
   if (ollamaChild) {
     stopLocalLlm();
   }

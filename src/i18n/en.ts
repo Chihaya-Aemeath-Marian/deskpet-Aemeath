@@ -232,5 +232,7 @@ export default {
   "3日": "3 days",
   "7日": "7 days",
   "14日": "14 days",
-  "30日": "30 days"
+  "30日": "30 days",
+  "フレームレート": "Frame Rate",
+  "ゲーム時30FPS": "Game Mode: 30 FPS"
 } satisfies typeof ja;

@@ -1,5 +1,7 @@
 export type ViewMode = 'full' | 'bust';
 
+export type TargetFps = 30 | 60 | 120;
+
 export type LanguageCode = 'ja' | 'zh' | 'en' | 'ko';
 
 export type HitZone = 'head' | 'face' | 'body' | 'none';
@@ -154,6 +156,7 @@ export interface PetConfig {
   llmModel: string;
   llmApiKey: string;
   viewMode: ViewMode;
+  targetFps?: TargetFps;
   alwaysOnTop: boolean;
   windowWidth: number;
   windowHeight: number;
@@ -233,7 +236,7 @@ export type Runtime = {
   version:number; gameMode:boolean; petHidden:boolean; active:boolean; appHidden:boolean; controlVisible:boolean; alwaysOnTop:boolean;
 };
 type Viewer = import('./pet/PmxPetViewer').PmxPetViewer;
-type Methods = 'setExpression'|'playMotion'|'setAutoBehavior'|'setMusicReaction'|'setLipSync'|'setVmdLibrary'|'playRandomVmd'|'playVmd'|'stopVmd'|'setVmdVolume'|'setLighting'|'triggerNod'|'setViewMode';
+type Methods = 'setExpression'|'playMotion'|'setAutoBehavior'|'setMusicReaction'|'setLipSync'|'setVmdLibrary'|'playRandomVmd'|'playVmd'|'stopVmd'|'setVmdVolume'|'setLighting'|'triggerNod'|'setViewMode'|'setTargetFps';
 export type StageCommand = { [M in Methods]: {type:M; args:Parameters<Viewer[M]>} }[Methods]
   | {type:'bubble'; text:string; duration?:number}
   | {type:'load'; path:string}

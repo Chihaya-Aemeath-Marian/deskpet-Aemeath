@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@types/three": "0.170.0",
-    "electron": "^35.0.0",
+    "electron": "^39.8.10",
     "typescript": "^5.8.2",
     "vite": "^6.2.2"
   }

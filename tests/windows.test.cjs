@@ -13,7 +13,7 @@ test('application hiding preserves independent character and control visibility'
 });
 test('stage projection excludes keys, profiles and history',()=>{
   const config = {...normalizeConfig({}),history:[{text:'private'}],llmApiKey:'secret'};
-  assert.deepEqual(Object.keys(stageConfig(config)).sort(),['autoBehavior','lighting','petHidden','pmxPath','theme','uiLang','viewMode']);
+  assert.deepEqual(Object.keys(stageConfig(config)).sort(),['autoBehavior','lighting','petHidden','pmxPath','targetFps','theme','uiLang','viewMode']);
 });
 test('dock respects negative display origins and optional coordinates',()=>{
   const work = {x:-1920,y:-100,width:1920,height:1080};
@@ -246,11 +246,14 @@ test('both transparent windows strip the native frame on show, ready and restore
   assert.deepEqual(frameChecks,[['pet']]);
 });
 
-test('blur rechecks both windows once and ignores self-triggered style changes',async()=>{
+test('focus, blur and WM_NCACTIVATE strip immediately, coalesce follow-ups, and ignore self-triggered changes',async()=>{
   const field=Buffer.alloc(8);
   field.writeInt32LE(-16);
   const {pet,control,flushTimers,frameChecks}=launchWindows(wins=>{
-    for (const win of wins) win.styleChanged(field);
+    for (const win of wins) {
+      win.styleChanged(field);
+      win.ncActivate?.();
+    }
   });
   await new Promise(setImmediate);
   flushTimers();
@@ -262,14 +265,17 @@ test('blur rechecks both windows once and ignores self-triggered style changes',
     pet.emit('focus');
     control.emit('blur');
   }
-  await new Promise(setImmediate);
-  flushTimers(79);
-  assert.equal(frameChecks.length,0);
-  flushTimers(80);
+  // Immediate microtask strips both windows once without waiting 80ms
   await new Promise(setImmediate);
   assert.deepEqual(frameChecks,[['pet','control']]);
-  flushTimers();
+  flushTimers(79);
   assert.equal(frameChecks.length,1);
+  // Single coalesced follow-up after 80ms
+  flushTimers(80);
+  await new Promise(setImmediate);
+  assert.deepEqual(frameChecks,[['pet','control'],['pet','control']]);
+  flushTimers();
+  assert.equal(frameChecks.length,2);
 });
 
 test('manual game mode and fullscreen preserve a hidden control panel',()=>{
@@ -351,7 +357,7 @@ test('both helpers strip caption styles and refresh without DWM changes',async()
     assert.match(source,/GetWindowThreadProcessId/);
     assert.doesNotMatch(source,/WS_POPUP|DwmExtendFrameIntoClientArea|DwmSetWindowAttribute/i);
     assert.ok(source.includes('style & ~'+0x00cf0000));
-    assert.match(source,/SetWindowLongW\(hwnd, -16, clean\)[^]*SetWindowPos\(hwnd, (None|IntPtr.Zero), 0, 0, 0, 0, 39\)/);
+    assert.match(source,/SetWindowLongW\(hwnd, -16, clean\)[^]*SetWindowPos\(hwnd, (None|IntPtr.Zero), 0, 0, 0, 0, 567\)/);
   }
 });
 
@@ -384,4 +390,16 @@ test('control window defaults to background throttling, toggles via control-only
   quitItem.click();
   assert.equal(control.throttling,false);
   assert.ok(control.sent.some(([topic])=>topic==='pet-farewell'));
+});
+
+test('character right-click menu uses invisible host window without focusing pet or control',async()=>{
+  const {pet,control,run}=launchWindows();
+  let petFocusToggled=false;
+  const origSetFocusable=pet.setFocusable.bind(pet);
+  pet.setFocusable=(v)=>{ petFocusToggled=true; origSetFocusable(v); };
+  await run(pet,'character-menu');
+  assert.equal(petFocusToggled,false);
+  assert.equal(pet.focusable,false);
+  assert.equal(pet.isFocused(),false);
+  assert.equal(control.isFocused(),false);
 });

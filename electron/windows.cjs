@@ -4,8 +4,8 @@ function visibility({petHidden, controlVisible, appHidden, gameMode}) {
   return {pet: !appHidden && !petHidden, control: !appHidden && !gameMode && controlVisible};
 }
 
-function stageConfig({petHidden, uiLang, theme, viewMode, lighting, autoBehavior, pmxPath}) {
-  return {petHidden, uiLang, theme, viewMode, lighting, autoBehavior, pmxPath};
+function stageConfig({petHidden, uiLang, theme, viewMode, targetFps, lighting, autoBehavior, pmxPath}) {
+  return {petHidden, uiLang, theme, viewMode, targetFps, lighting, autoBehavior, pmxPath};
 }
 
 function dockBounds(pet, work, width = 460, height = 640) {

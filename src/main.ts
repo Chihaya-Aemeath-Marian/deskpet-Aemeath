@@ -763,6 +763,28 @@ async function bootstrap() {
     await refreshDisplays();
   };
 
+  const fpsButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.fps-preset'));
+  const syncFpsButtons = (fps: number) => {
+    const active = fps === 30 || fps === 120 ? fps : 60;
+    for (const btn of fpsButtons) {
+      btn.classList.toggle('active', Number(btn.dataset.fps) === active);
+    }
+  };
+  syncFpsButtons(config.targetFps ?? 60);
+  for (const btn of fpsButtons) {
+    btn.onclick = async () => {
+      const raw = Number(btn.dataset.fps);
+      const nextFps: 30 | 60 | 120 = raw === 30 || raw === 120 ? raw : 60;
+      const prevFps: 30 | 60 | 120 = config.targetFps === 30 || config.targetFps === 120 ? config.targetFps : 60;
+      syncFpsButtons(nextFps);
+      api.stage({ type: 'setTargetFps', args: [nextFps] });
+      if (!await save({ targetFps: nextFps })) {
+        syncFpsButtons(prevFps);
+        api.stage({ type: 'setTargetFps', args: [prevFps] });
+      }
+    };
+  }
+
   const appIconGrid = document.getElementById('app-icon-grid') as HTMLDivElement;
   const appIconCurrent = document.getElementById('app-icon-current') as HTMLSpanElement;
   const appIconThumb = document.getElementById('app-icon-thumb') as HTMLImageElement;

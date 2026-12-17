@@ -11,6 +11,7 @@ export async function start() {
   const canvas = document.querySelector('canvas')!;
   const showBubble = bubble(document.getElementById('speech-bubble')!);
   const viewer = new PmxPetViewer(canvas,name=>api.report({type:'vmd',name:name || undefined}));
+  viewer.setTargetFps(config.targetFps ?? 60);
   let menu = false;
   let isDragging = false;
   let downZone: HitZone = 'none';
@@ -76,6 +77,7 @@ export async function start() {
       case 'reset': viewer.resetFraming(); controls.update(100); break;
       case 'leave': canvas.classList.add('leaving'); break;
       case 'setViewMode': viewer.setViewMode(...c.args); controls.setView(...c.args); break;
+      case 'setTargetFps': viewer.setTargetFps(...c.args); break;
       case 'setExpression': viewer.setExpression(...c.args); break;
       case 'playMotion': viewer.playMotion(...c.args); break;
       case 'setAutoBehavior': viewer.setAutoBehavior(...c.args); break;
@@ -106,6 +108,18 @@ export async function start() {
   let dragMoved = false;
   let lastScreenX = 0;
   let lastScreenY = 0;
+  let pendingDragDx = 0;
+  let pendingDragDy = 0;
+  let dragRafId = 0;
+  const flushDragMove = () => {
+    dragRafId = 0;
+    if (pendingDragDx === 0 && pendingDragDy === 0) return;
+    const dx = pendingDragDx;
+    const dy = pendingDragDy;
+    pendingDragDx = 0;
+    pendingDragDy = 0;
+    window.petAPI.moveWindowBy(dx, dy);
+  };
 
   let petLastX = 0;
   let petLastDir = 0;
@@ -114,22 +128,25 @@ export async function start() {
 
   window.addEventListener('pointermove', (e) => {
     if (blocked()) return;
-    viewer.setPointer(e.clientX, e.clientY);
 
     if (isDragging) {
       const dx = e.screenX - lastScreenX;
       const dy = e.screenY - lastScreenY;
       // Finger taps naturally wobble 2-6px; once dragging begins, track smoothly every 1px
-      const threshold = (!dragMoved && e.pointerType === 'touch') ? 8 : 1;
+      const threshold = (!dragMoved && e.pointerType === 'touch') ? 8 : 0;
       if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
         dragMoved = true;
         downZone = 'none';
-        window.petAPI.moveWindowBy(dx, dy);
+        pendingDragDx += dx;
+        pendingDragDy += dy;
         lastScreenX = e.screenX;
         lastScreenY = e.screenY;
+        if (!dragRafId) dragRafId = requestAnimationFrame(flushDragMove);
       }
       return;
     }
+
+    viewer.setPointer(e.clientX, e.clientY);
 
     const now = performance.now();
     if (overCharacter && !e.buttons && now > petCooldownUntil && viewer.isPointOverHead(e.clientX, e.clientY)) {
@@ -174,6 +191,8 @@ export async function start() {
   });
 
   window.addEventListener('pointercancel', () => {
+    if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = 0; }
+    flushDragMove();
     isDragging = false;
     downZone = 'none';
     canvas.classList.remove('dragging');
@@ -182,6 +201,8 @@ export async function start() {
     const isTouch = e.pointerType === 'touch';
     if ((!isTouch && e.button !== 0) || blocked()) return;
     if (!isDragging) return;
+    if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = 0; }
+    flushDragMove();
     isDragging = false;
     canvas.classList.remove('dragging');
     const zone = downZone;
@@ -194,5 +215,9 @@ export async function start() {
     }
   });
 
-  window.addEventListener('blur',()=>{isDragging=false; downZone='none'; canvas.classList.remove('dragging');});
+  window.addEventListener('blur',()=>{
+    if (dragRafId) { cancelAnimationFrame(dragRafId); dragRafId = 0; }
+    flushDragMove();
+    isDragging=false; downZone='none'; canvas.classList.remove('dragging');
+  });
 }
