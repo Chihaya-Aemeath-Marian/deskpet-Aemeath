@@ -91,6 +91,8 @@ export default {
   "VMD停止": "Stop VMD",
   "VMD音量": "VMD volume",
   "更新": "Refresh",
+  "表示モニター": "Display",
+  "移動": "Move",
   "会話履歴": "Chat log",
   "長期記憶": "Memory",
   "履歴を検索…": "Search history…",

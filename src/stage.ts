@@ -117,7 +117,9 @@ export async function start() {
     if (isDragging) {
       const dx = e.screenX - lastScreenX;
       const dy = e.screenY - lastScreenY;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+      // Finger taps naturally wobble 2-6px; once dragging begins, track smoothly every 1px
+      const threshold = (!dragMoved && e.pointerType === 'touch') ? 8 : 1;
+      if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
         dragMoved = true;
         window.petAPI.moveWindowBy(dx, dy);
         lastScreenX = e.screenX;
@@ -155,13 +157,17 @@ export async function start() {
   });
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (blocked() || e.button !== 0 || !viewer.hitTest(e.clientX,e.clientY)) return;
+    const isTouch = e.pointerType === 'touch';
+    if (blocked() || (!isTouch && e.button !== 0)) return;
+    const hit = viewer.hitTest(e.clientX, e.clientY) || (isTouch && viewer.getHitZone(e.clientX, e.clientY) !== 'none');
+    if (!hit) return;
     isDragging = true;
     dragMoved = false;
     lastScreenX = e.screenX;
     lastScreenY = e.screenY;
     downClientX = e.clientX;
     downClientY = e.clientY;
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
     canvas.classList.add('dragging');
   });
 
@@ -170,7 +176,8 @@ export async function start() {
     canvas.classList.remove('dragging');
   });
   window.addEventListener('pointerup', e => {
-    if (e.button !== 0 || blocked()) return;
+    const isTouch = e.pointerType === 'touch';
+    if ((!isTouch && e.button !== 0) || blocked()) return;
     if (!isDragging) return;
     isDragging = false;
     canvas.classList.remove('dragging');

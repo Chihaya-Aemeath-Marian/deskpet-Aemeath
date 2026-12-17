@@ -73,6 +73,19 @@ export type MotionId =
   | 'farewell'
   | 'walk';
 
+export interface DisplayInfo {
+  id: number;
+  index: number;
+  label: string;
+  width: number;
+  height: number;
+  dipWidth: number;
+  dipHeight: number;
+  scaleFactor: number;
+  primary: boolean;
+  active: boolean;
+}
+
 export interface VmdFileEntry {
   name: string;
   path: string;
@@ -228,6 +241,8 @@ export interface PetAPI {
   setIgnoreMouse: (ignore: boolean) => void;
   moveWindowBy: (dx: number, dy: number) => void;
   setWindowSize: (width: number, height: number) => Promise<Partial<PetConfig>>;
+  listDisplays: () => Promise<DisplayInfo[]>;
+  moveToDisplay: (displayId: number, targetRole?: 'pet' | 'control') => Promise<boolean>;
   pickPmxFile: () => Promise<string | null>;
   pickAudioFile: () => Promise<string | null>;
   pickGptSovitsDir: () => Promise<string | null>;
@@ -255,6 +270,7 @@ export interface PetAPI {
   farewellDone: () => void;
   hideControls: () => void;
   hideWindow: () => void;
+  setPanelHeight?: (height: number) => void;
   onResizeSaved: (cb: (ok: boolean) => void) => void;
   onFocusChat: (cb: () => void) => void;
   onFarewell: (cb: () => void) => void;

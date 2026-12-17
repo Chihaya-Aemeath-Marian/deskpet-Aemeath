@@ -113,6 +113,13 @@ export const shell = `
         <button class="btn size-preset" data-scale="160" data-text="特大"></button>
       </div>
 
+      <div class="row">
+        <span class="label" data-text="表示モニター"></span>
+        <select id="cfg-display" class="input" style="flex:1;min-width:0;"></select>
+        <button id="btn-display-move" class="btn primary" data-text="移動"></button>
+        <button id="btn-display-refresh" class="btn" data-text="更新"></button>
+      </div>
+
       <div class="divider"></div>
 
       <div id="light-outfit-switcher" class="row wrap" style="margin-bottom:6px;align-items:center;"></div>

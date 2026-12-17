@@ -13,6 +13,44 @@ let refreshTray = () => {};
 let geometryTimer;
 let geometry;
 let resizing = false;
+const lockedSize = { pet: { width: 420, height: 620 }, control: { width: 460, height: 640 } };
+const getLockedSize = (win) => (win === controlWindow ? lockedSize.control : lockedSize.pet);
+function isOnTouchDisplay(win) {
+  if (!win || win.isDestroyed()) return false;
+  try {
+    const d = screen.getDisplayMatching(win.getBounds());
+    const primaryId = screen.getPrimaryDisplay().id;
+    // Electron on Windows often reports touchSupport='unknown' for USB HID secondary touchscreens (e.g. HYTE Y70 Touch);
+    // treat both explicit touchSupport='available' and portrait secondary displays as touch-ready.
+    return d.touchSupport === 'available' || (d.id !== primaryId && d.bounds.height > d.bounds.width);
+  } catch {
+    return false;
+  }
+}
+let controlPanelHeight = 640;
+function applyTouchControlHeight() {
+  if (!controlWindow || controlWindow.isDestroyed() || !isOnTouchDisplay(controlWindow)) return;
+  const b = controlWindow.getBounds();
+  const work = screen.getDisplayMatching(b).workArea;
+  const targetH = Math.max(110, Math.min(640, Math.min(work.height, Math.round(controlPanelHeight))));
+  if (Math.abs(b.height - targetH) <= 2) return;
+  const bottom = b.y + b.height;
+  const nextY = Math.max(work.y, Math.min(bottom - targetH, work.y + work.height - targetH));
+  const next = { x: b.x, y: nextY, width: lockedSize.control.width, height: targetH };
+  lockedSize.control.height = targetH;
+  controlWindow.setBounds(next);
+}
+function syncPetTouchMode() {
+  if (state.gameMode) return;
+  for (const win of [petWindow, controlWindow]) {
+    if (win && !win.isDestroyed() && isOnTouchDisplay(win)) {
+      // On touchscreens (e.g. HYTE Y70 Touch), finger taps have no prior hover event;
+      // keeping ignore-mouse off ensures both character and control panel respond on first tap.
+      win.setIgnoreMouseEvents(false);
+    }
+  }
+  applyTouchControlHeight();
+}
 function notifyResize(ok) {
   if (resizing && controlWindow && !controlWindow.isDestroyed()) {
     controlWindow.webContents.send('resize-saved', ok);
@@ -20,8 +58,10 @@ function notifyResize(ok) {
   resizing = false;
 }
 function queueBounds(win) {
-  const {width, height, x, y} = win.getBounds();
-  geometry = win === controlWindow ? {...geometry, controlX:x, controlY:y} : {...geometry, windowWidth: width, windowHeight: height, windowX: x, windowY: y };
+  const {x, y} = win.getBounds();
+  geometry = win === controlWindow
+    ? {...geometry, controlX:x, controlY:y}
+    : {...geometry, windowWidth: lockedSize.pet.width, windowHeight: lockedSize.pet.height, windowX: x, windowY: y };
   clearTimeout(geometryTimer);
   geometryTimer = setTimeout(flushBounds, 350);
 }
@@ -297,6 +337,15 @@ function restore(win) {
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.showInactive();
 }
+function reassertTopmost() {
+  if (!state.alwaysOnTop) return;
+  for (const win of [petWindow, controlWindow]) {
+    if (win && !win.isDestroyed() && (!win.isVisible || win.isVisible())) {
+      win.setAlwaysOnTop(true, 'screen-saver');
+      if (typeof win.moveTop === 'function') win.moveTop();
+    }
+  }
+}
 function syncWindows(fade = false) {
   clearTimeout(hideTimer);
   const visible = visibility(state);
@@ -305,6 +354,8 @@ function syncWindows(fade = false) {
   else petWindow.hide();
   if (visible.control) restore(controlWindow);
   else controlWindow.hide();
+  reassertTopmost();
+  syncPetTouchMode();
   publish();
   refreshTray();
 }
@@ -322,14 +373,22 @@ function applyGameMode(enabled) {
     petWindow.setIgnoreMouseEvents(true);
     if (controlWindow.isFocused()) controlWindow.blur();
   } else {
-    // Resume forwarded motion until the stage confirms a hit.
-    petWindow.setIgnoreMouseEvents(true, {forward:true});
+    // Resume forwarded motion until the stage confirms a hit (or keep touchable on touchscreens).
+    if (isOnTouchDisplay(petWindow)) {
+      petWindow.setIgnoreMouseEvents(false);
+    } else {
+      petWindow.setIgnoreMouseEvents(true, {forward:true});
+    }
+    syncPetTouchMode();
   }
+  reassertTopmost();
   if (process.platform === 'win32') {
     for (const id of gameModeStripTimers) clearTimeout(id);
     gameModeStripTimers = [100, 450].map(delay =>
       setTimeout(() => {
-        if (petWindow && !petWindow.isDestroyed()) void stripWin32Caption([petWindow]);
+        if (petWindow && !petWindow.isDestroyed()) {
+          void stripWin32Caption([petWindow]).then(() => reassertTopmost());
+        }
       }, delay)
     );
   }
@@ -378,7 +437,8 @@ function redock() {
 }
 function recoverDisplays() {
   const pet = petWindow.getBounds();
-  const nextPet = anchoredBounds(pet,pet.width,pet.height,screen.getDisplayMatching(pet).workArea);
+  const nextPet = anchoredBounds(pet,lockedSize.pet.width,lockedSize.pet.height,screen.getDisplayMatching(pet).workArea);
+  lockedSize.pet = { width: nextPet.width, height: nextPet.height };
   petWindow.setBounds(nextPet);
   syncPetAnchor(nextPet);
   const rect = controlWindow.getBounds();
@@ -445,9 +505,10 @@ function createTray() {
         click: () => {
           if (!controlWindow) return;
           const workArea = screen.getPrimaryDisplay().workArea;
-          const [w, h] = petWindow.getSize();
-          petWindow.setPosition(workArea.x + workArea.width - w - 24, workArea.y + workArea.height - h - 12);
-          syncPetAnchor(petWindow.getBounds());
+          const { width: w, height: h } = lockedSize.pet;
+          const next = { x: workArea.x + workArea.width - w - 24, y: workArea.y + workArea.height - h - 12, width: w, height: h };
+          petWindow.setBounds(next);
+          syncPetAnchor(next);
           queueBounds(petWindow);
         }
       },
@@ -682,16 +743,22 @@ function resizeWindowAnchored(win, nextW, nextH) {
   });
   const work = display.workArea;
   if (win === petWindow && petAnchor) {
-    const sized = anchoredBounds(bounds, nextW, nextH, work);
-    // Keep character's true body center (cx) & feet (bottom) fixed in place!
-    // Allow invisible transparent side padding to overhang the screen edge so
-    // zooming in a corner never shoves the character toward screen center.
+    const reqW = Math.max(210, Math.round(nextW));
+    const reqH = Math.max(310, Math.round(nextH));
+    // Character occupies center ~60% of the transparent stage; allow invisible side padding
+    // to overhang narrow/vertical displays (e.g. HYTE Y70 Touch) instead of capping scale early.
+    const fit = Math.min(1, (work.width * 1.65) / reqW, work.height / reqH);
+    const width = Math.max(1, Math.floor(reqW * fit + 1e-6));
+    const height = Math.max(1, Math.floor(reqH * fit + 1e-6));
     const clampedCx = Math.max(work.x + 80, Math.min(petAnchor.cx, work.x + work.width - 80));
-    const x = Math.round(clampedCx - sized.width / 2);
-    const y = Math.max(work.y, Math.min(Math.round(petAnchor.bottom - sized.height), work.y + work.height - sized.height));
-    win.setBounds({ x, y, width: sized.width, height: sized.height });
+    const x = Math.round(clampedCx - width / 2);
+    const y = Math.max(work.y, Math.min(Math.round(petAnchor.bottom - height), work.y + work.height - height));
+    lockedSize.pet = { width, height };
+    win.setBounds({ x, y, width, height });
   } else {
-    win.setBounds(anchoredBounds(bounds, nextW, nextH, work));
+    const next = anchoredBounds(bounds, nextW, nextH, work);
+    if (win === petWindow) lockedSize.pet = { width: next.width, height: next.height };
+    win.setBounds(next);
   }
   queueBounds(win);
   if (process.platform === 'win32') {
@@ -710,6 +777,7 @@ function createWindow() {
 
   const display = screen.getDisplayNearestPoint({x: Math.round(x + w / 2), y: Math.round(y + h / 2)});
   const initial = anchoredBounds({x, y, width:w, height:h}, w, h, display.workArea);
+  lockedSize.pet = { width: initial.width, height: initial.height };
   syncPetAnchor(initial);
   Menu.setApplicationMenu(null);
 
@@ -755,6 +823,21 @@ function createWindow() {
       }
     });
     guardWindowFrame(win);
+    // Prevent Windows mixed-DPI display crossing from inflating transparent window size
+    let fixingDpi = false;
+    win.on('moved', () => {
+      if (fixingDpi || win.isDestroyed()) return;
+      const size = getLockedSize(win);
+      const b = win.getBounds();
+      if (Math.abs(b.width - size.width) > 2 || Math.abs(b.height - size.height) > 2) {
+        fixingDpi = true;
+        try {
+          win.setBounds({ x: b.x, y: b.y, width: size.width, height: size.height });
+        } finally {
+          fixingDpi = false;
+        }
+      }
+    });
     const url = new URL(process.env.VITE_DEV_SERVER_URL || pathToFileURL(path.join(APP_ROOT,'dist','index.html')));
     url.searchParams.set('window',role);
     win.loadURL(url.href);
@@ -762,6 +845,7 @@ function createWindow() {
   manualGameMode = Boolean(cfg.gameMode);
   if (cfg.gameMode) applyGameMode(true);
   syncWindows();
+  syncPetTouchMode();
   setTimeout(() => {
     if (!petWindow.isDestroyed() && !controlWindow.isDestroyed()) {
       void stripWin32Caption([petWindow, controlWindow]);
@@ -905,25 +989,127 @@ app.whenReady().then(() => {
   });
   ipcMain.on('hide-controls', () => { state.controlVisible = false; syncWindows(); });
   ipcMain.on('hide-window', () => { state.appHidden = true; syncWindows(); });
+  ipcMain.on('set-panel-height', (_e, h) => {
+    if (!Number.isFinite(h)) return;
+    controlPanelHeight = Math.max(110, Math.min(640, Math.round(h)));
+    applyTouchControlHeight();
+  });
   ipcMain.on('set-ignore-mouse', (e, ignore) => {
     const win = senderWindow(e);
     if (state.gameMode && win === petWindow) return;
+    // Keep both petWindow and controlWindow directly touchable when placed on a touchscreen display (no hover before touch!)
+    if (win && ignore && !state.gameMode && isOnTouchDisplay(win)) {
+      win.setIgnoreMouseEvents(false);
+      return;
+    }
     win?.setIgnoreMouseEvents(!!ignore, {forward:true});
   });
   ipcMain.on('move-window-by', (e, dx, dy) => {
     const win = senderWindow(e);
     if (state.gameMode || !win || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
     const [x, y] = win.getPosition();
-    win.setPosition(Math.round(x + dx), Math.round(y + dy));
-    if (win === petWindow) syncPetAnchor(win.getBounds());
+    const size = getLockedSize(win);
+    const next = { x: Math.round(x + dx), y: Math.round(y + dy), width: size.width, height: size.height };
+    // Always use setBounds with locked logical DIP size instead of setPosition to avoid
+    // Electron's Windows mixed-DPI bug where transparent windows grow on every move across 2K/4K displays
+    win.setBounds(next);
+    if (win === petWindow) {
+      syncPetAnchor(next);
+      syncPetTouchMode();
+    }
     queueBounds(win);
   });
   ipcMain.handle('set-window-size', (e, width, height) => {
     if (senderWindow(e) !== petWindow) throw Error('Stage only');
     resizing = true;
     resizeWindowAnchored(petWindow, width, height);
-    const bounds = petWindow.getBounds();
-    return {windowWidth:bounds.width,windowHeight:bounds.height};
+    return {windowWidth:lockedSize.pet.width,windowHeight:lockedSize.pet.height};
+  });
+  ipcMain.handle('list-displays', () => {
+    const displays = screen.getAllDisplays();
+    const primaryId = screen.getPrimaryDisplay().id;
+    const petBounds = petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null;
+    const activeId = petBounds ? screen.getDisplayMatching(petBounds).id : primaryId;
+    return displays.map((d, idx) => ({
+      id: d.id,
+      index: idx + 1,
+      label: d.label || '',
+      width: Math.round(d.bounds.width * d.scaleFactor),
+      height: Math.round(d.bounds.height * d.scaleFactor),
+      dipWidth: d.bounds.width,
+      dipHeight: d.bounds.height,
+      scaleFactor: d.scaleFactor,
+      primary: d.id === primaryId,
+      active: d.id === activeId
+    }));
+  });
+  ipcMain.handle('move-to-display', (_e, displayId) => {
+    const target = screen.getAllDisplays().find((d) => d.id === displayId);
+    if (!target || !petWindow || petWindow.isDestroyed()) return false;
+    const work = target.workArea;
+
+    // 1. Place character & control panel cleanly on target display without overlapping each other
+    const isTallPortrait = work.height > work.width && work.height >= 1200;
+    const cw = Math.min(460, Math.max(320, work.width));
+    const ch = isTallPortrait
+      ? Math.max(110, Math.min(640, Math.min(work.height, Math.round(controlPanelHeight))))
+      : Math.min(640, Math.max(420, work.height));
+
+    const maxPetH = isTallPortrait ? Math.max(420, work.height - Math.min(ch, 240) - 16) : work.height;
+    const fit = Math.min(1, (work.width * 1.65) / lockedSize.pet.width, maxPetH / lockedSize.pet.height);
+    const w = Math.max(210, Math.floor(lockedSize.pet.width * fit + 1e-6));
+    const h = Math.max(310, Math.floor(lockedSize.pet.height * fit + 1e-6));
+    const x = Math.round(work.x + (work.width - w) / 2);
+    const y = isTallPortrait
+      ? Math.max(work.y, Math.round(work.y + work.height - Math.min(ch, 240) - h - 8))
+      : Math.max(work.y, Math.round(work.y + work.height - h - 12));
+    const nextPet = { x, y, width: w, height: h };
+    lockedSize.pet = { width: w, height: h };
+    petWindow.setBounds(nextPet);
+    syncPetAnchor(nextPet);
+    queueBounds(petWindow);
+
+    // 2. Bring control panel along onto the same display cleanly inside workArea
+    let nextCtrl = null;
+    if (controlWindow && !controlWindow.isDestroyed()) {
+      if (isTallPortrait) {
+        nextCtrl = {
+          x: Math.round(work.x + (work.width - cw) / 2),
+          y: Math.max(work.y, work.y + work.height - ch),
+          width: cw,
+          height: ch
+        };
+      } else {
+        const docked = dockBounds(nextPet, work, cw, ch);
+        nextCtrl = {
+          x: Math.max(work.x, Math.min(docked.x, work.x + work.width - cw)),
+          y: Math.max(work.y, Math.min(docked.y, work.y + work.height - ch)),
+          width: cw,
+          height: ch
+        };
+      }
+      lockedSize.control = { width: cw, height: ch };
+      controlWindow.setBounds(nextCtrl);
+      queueBounds(controlWindow);
+    }
+    syncPetTouchMode();
+
+    // Re-apply once after Windows processes WM_DPICHANGED across mixed-DPI displays (2K / 4K / Y70)
+    setTimeout(() => {
+      if (petWindow && !petWindow.isDestroyed()) {
+        petWindow.setBounds(nextPet);
+        syncPetAnchor(nextPet);
+        syncPetTouchMode();
+        queueBounds(petWindow);
+      }
+      if (nextCtrl && controlWindow && !controlWindow.isDestroyed()) {
+        controlWindow.setBounds(nextCtrl);
+        queueBounds(controlWindow);
+      }
+      reassertTopmost();
+    }, 60);
+    reassertTopmost();
+    return true;
   });
   ipcMain.handle('pick-pmx-file', async () => {
     const result = await dialog.showOpenDialog(controlWindow, {

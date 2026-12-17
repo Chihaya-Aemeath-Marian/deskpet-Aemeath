@@ -14,6 +14,8 @@ const api = {
   setIgnoreMouse: (ignore) => ipcRenderer.send('set-ignore-mouse', ignore),
   moveWindowBy: (dx, dy) => ipcRenderer.send('move-window-by', dx, dy),
   setWindowSize: (width, height) => ipcRenderer.invoke('set-window-size', width, height),
+  listDisplays: () => ipcRenderer.invoke('list-displays'),
+  moveToDisplay: (displayId, targetRole) => ipcRenderer.invoke('move-to-display', displayId, targetRole),
   pickPmxFile: () => ipcRenderer.invoke('pick-pmx-file'),
   pickAudioFile: () => ipcRenderer.invoke('pick-audio-file'),
   pickGptSovitsDir: () => ipcRenderer.invoke('pick-gpt-sovits-dir'),
@@ -41,6 +43,7 @@ const api = {
   farewellDone: () => ipcRenderer.send('farewell-done'),
   hideControls: () => ipcRenderer.send('hide-controls'),
   hideWindow: () => ipcRenderer.send('hide-window'),
+  setPanelHeight: (height) => ipcRenderer.send('set-panel-height', height),
   onResizeSaved: (cb) => ipcRenderer.on('resize-saved', (_event, ok) => cb(ok)),
 
   onFocusChat: (cb) => {

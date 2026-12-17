@@ -700,6 +700,36 @@ async function bootstrap() {
   const cfgPartSpecVal = document.getElementById('cfg-part-spec-val') as HTMLSpanElement;
   const cfgPartGlow = document.getElementById('cfg-part-glow') as HTMLInputElement;
   const cfgPartGlowVal = document.getElementById('cfg-part-glow-val') as HTMLSpanElement;
+  const cfgDisplay = document.getElementById('cfg-display') as HTMLSelectElement;
+  const btnDisplayMove = document.getElementById('btn-display-move') as HTMLButtonElement;
+  const btnDisplayRefresh = document.getElementById('btn-display-refresh') as HTMLButtonElement;
+
+  const refreshDisplays = async () => {
+    const list = await window.petAPI.listDisplays();
+    cfgDisplay.innerHTML = '';
+    for (const d of list) {
+      const opt = document.createElement('option');
+      opt.value = String(d.id);
+      const scalePct = Math.round(d.scaleFactor * 100);
+      const name = d.label ? `${d.label} · ` : `#${d.index} · `;
+      const primaryMark = d.primary ? ' ★' : '';
+      opt.textContent = `${name}${d.width}×${d.height} (${scalePct}%)${primaryMark}`;
+      cfgDisplay.appendChild(opt);
+      if (d.active) cfgDisplay.value = String(d.id);
+    }
+  };
+
+  btnDisplayMove.onclick = async () => {
+    const id = Number(cfgDisplay.value);
+    if (!Number.isFinite(id)) return;
+    const ok = await window.petAPI.moveToDisplay(id);
+    if (ok) await refreshDisplays();
+  };
+
+  btnDisplayRefresh.onclick = async () => {
+    await refreshDisplays();
+  };
+
   const lightOutfitSwitcher = document.getElementById('light-outfit-switcher') as HTMLDivElement;
   const btnPartReset = document.getElementById('btn-part-reset') as HTMLButtonElement;
 
@@ -1859,6 +1889,7 @@ async function bootstrap() {
   await startup;
   api.stage({ type: 'setVmdVolume', args: [initVmdVol] });
   await refreshVmdLibrary(config.vmdDir);
+  await refreshDisplays();
 }
 
 if (new URLSearchParams(location.search).get('window') === 'pet') void import('./stage').then(m=>m.start());

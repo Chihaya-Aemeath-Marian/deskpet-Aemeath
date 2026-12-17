@@ -2,6 +2,13 @@ export function initPanels(recheck: () => void, _toggleGameMode: () => void, ope
   const panels = [...document.querySelectorAll<HTMLElement>('.ui-card')];
   let active = 'talk';
 
+  function reportHeight() {
+    if (typeof window.petAPI.setPanelHeight !== 'function') return;
+    // Use fixed target heights by active tab instead of measuring DOM height,
+    // which is clamped by CSS `100vh` and would collapse cards when reopening from compact dock mode.
+    const targetH = !active ? 104 : active === 'talk' ? 230 : 640;
+    window.petAPI.setPanelHeight(targetH);
+  }
   function sync() {
     for (const panel of panels) {
       const name = panel.id.slice(6);
@@ -12,6 +19,7 @@ export function initPanels(recheck: () => void, _toggleGameMode: () => void, ope
       panel.inert = !show;
       panel.classList.toggle('hidden', !show);
     }
+    reportHeight();
     recheck();
     window.setTimeout(recheck, 190);
   }
