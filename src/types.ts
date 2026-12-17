@@ -51,6 +51,12 @@ export interface LightingConfig {
   parts?: Partial<Record<MaterialPartId, PartAdjust>>;
 }
 
+export interface CustomLookPreset {
+  id: string;
+  name: string;
+  lighting: LightingConfig;
+}
+
 export interface LangProfile {
   textLang: LanguageCode;
   promptLang: LanguageCode;
@@ -134,6 +140,7 @@ export interface PetConfig {
   reminderMinutes: number; // 0 = off, 30, 60, -1 = hourly (:00)
   longTermMemoryEnabled: boolean;
   lighting: LightingConfig;
+  customLookPresets?: CustomLookPreset[];
   audioCacheMaxDays: number;
   audioCacheMaxMB: number;
   gptSovitsDir: string;

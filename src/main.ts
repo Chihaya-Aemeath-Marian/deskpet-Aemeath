@@ -6,6 +6,7 @@ import { SystemAudioBeatDetector } from './pet/SystemAudioBeat';
 import type {
   AppIconEntry,
   ChatMessage,
+  CustomLookPreset,
   ExpressionId,
   HistoryEntry,
   LanguageCode,
@@ -750,11 +751,20 @@ async function bootstrap() {
 
   const appIconGrid = document.getElementById('app-icon-grid') as HTMLDivElement;
   const appIconCurrent = document.getElementById('app-icon-current') as HTMLSpanElement;
+  const appIconThumb = document.getElementById('app-icon-thumb') as HTMLImageElement;
+  const btnAppIconToggle = document.getElementById('btn-app-icon-toggle') as HTMLButtonElement;
   let appIconList: AppIconEntry[] = [];
+  let appIconRendered = false;
 
   const syncAppIconSelection = (activeId: string) => {
     const matched = appIconList.find((item) => item.id === activeId) || appIconList[0];
-    if (matched) appIconCurrent.textContent = `${matched.code} / ${String(appIconList.length).padStart(2, '0')}`;
+    if (matched) {
+      appIconCurrent.textContent = `${matched.code} / ${String(appIconList.length).padStart(2, '0')}`;
+      if (appIconThumb) {
+        appIconThumb.src = matched.previewUrl;
+        appIconThumb.alt = matched.name;
+      }
+    }
     appIconGrid.querySelectorAll<HTMLButtonElement>('.app-icon-tile').forEach((tile) => {
       const selected = tile.dataset.iconId === (matched?.id ?? activeId);
       tile.classList.toggle('active', selected);
@@ -762,9 +772,9 @@ async function bootstrap() {
     });
   };
 
-  const refreshAppIcons = async () => {
-    if (!appIconGrid || typeof window.petAPI.listAppIcons !== 'function') return;
-    appIconList = await window.petAPI.listAppIcons();
+  const renderAppIconGrid = () => {
+    if (appIconRendered || !appIconGrid || appIconList.length === 0) return;
+    appIconRendered = true;
     appIconGrid.innerHTML = '';
     const activeId = config.appIcon || '01';
     for (const item of appIconList) {
@@ -792,6 +802,23 @@ async function bootstrap() {
       appIconGrid.appendChild(btn);
     }
     syncAppIconSelection(activeId);
+  };
+
+  btnAppIconToggle.onclick = () => {
+    const opening = appIconGrid.classList.contains('hidden');
+    if (opening) renderAppIconGrid();
+    appIconGrid.classList.toggle('hidden', !opening);
+    btnAppIconToggle.classList.toggle('active', opening);
+  };
+
+  const refreshAppIcons = async () => {
+    if (!appIconGrid || typeof window.petAPI.listAppIcons !== 'function') return;
+    appIconList = await window.petAPI.listAppIcons();
+    appIconRendered = false;
+    syncAppIconSelection(config.appIcon || '01');
+    if (!appIconGrid.classList.contains('hidden')) {
+      renderAppIconGrid();
+    }
   };
 
   const lightOutfitSwitcher = document.getElementById('light-outfit-switcher') as HTMLDivElement;
@@ -1052,6 +1079,91 @@ async function bootstrap() {
       }
     };
   });
+
+  // Custom saved look presets (stores renderStyle + all 8 global sliders + all 6 per-part adjustments)
+  const customLookSelect = document.getElementById('custom-look-select') as HTMLSelectElement;
+  const btnCustomLookApply = document.getElementById('btn-custom-look-apply') as HTMLButtonElement;
+  const btnCustomLookSave = document.getElementById('btn-custom-look-save') as HTMLButtonElement;
+  const btnCustomLookDel = document.getElementById('btn-custom-look-del') as HTMLButtonElement;
+
+  const renderCustomLookPresets = (selectId?: string) => {
+    const list: CustomLookPreset[] = Array.isArray(config.customLookPresets) ? config.customLookPresets : [];
+    const prev = selectId ?? customLookSelect.value;
+    customLookSelect.innerHTML = '';
+    if (list.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = t('保存済みなし');
+      customLookSelect.appendChild(opt);
+      customLookSelect.disabled = true;
+      btnCustomLookApply.disabled = true;
+      btnCustomLookDel.disabled = true;
+      return;
+    }
+    customLookSelect.disabled = false;
+    btnCustomLookApply.disabled = false;
+    btnCustomLookDel.disabled = false;
+    for (const p of list) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      customLookSelect.appendChild(opt);
+    }
+    if (prev && list.some((p) => p.id === prev)) {
+      customLookSelect.value = prev;
+    }
+  };
+  renderCustomLookPresets();
+
+  btnCustomLookSave.onclick = async () => {
+    const existing: CustomLookPreset[] = Array.isArray(config.customLookPresets) ? config.customLookPresets : [];
+    const outfitName = getActiveOutfit()?.name || 'Look';
+    let num = 1;
+    while (existing.some((p) => p.name === `${outfitName} #${num}`)) num++;
+    const created: CustomLookPreset = {
+      id: `look-${Date.now()}`,
+      name: `${outfitName} #${num}`,
+      lighting: structuredClone(readLightingFromUI())
+    };
+    const nextList = [...existing, created];
+    if (await save({ customLookPresets: nextList })) {
+      renderCustomLookPresets(created.id);
+      toast(`${t('保存しました')}: ${created.name}`);
+    }
+  };
+
+  btnCustomLookApply.onclick = async () => {
+    const list: CustomLookPreset[] = Array.isArray(config.customLookPresets) ? config.customLookPresets : [];
+    const picked = list.find((p) => p.id === customLookSelect.value);
+    if (!picked) return;
+    for (const k of Object.keys(draftPartAdjusts) as MaterialPartId[]) {
+      delete draftPartAdjusts[k];
+    }
+    if (picked.lighting.parts) {
+      for (const [k, v] of Object.entries(picked.lighting.parts)) {
+        if (v) draftPartAdjusts[k as MaterialPartId] = { ...DEFAULT_PART_ADJUST, ...v };
+      }
+    }
+    syncLightingInputs(picked.lighting);
+    if (activeMaterialPart !== 'all') syncPartInputs(activeMaterialPart);
+    applyLightingFromUI();
+    const fullLighting = readLightingFromUI();
+    if (!await saveActiveOutfitLighting(fullLighting)) {
+      loadLightingForActiveOutfit();
+    } else {
+      toast(`${t('適用')}: ${picked.name}`);
+    }
+  };
+
+  btnCustomLookDel.onclick = async () => {
+    const list: CustomLookPreset[] = Array.isArray(config.customLookPresets) ? config.customLookPresets : [];
+    const targetId = customLookSelect.value;
+    if (!targetId) return;
+    const nextList = list.filter((p) => p.id !== targetId);
+    if (await save({ customLookPresets: nextList })) {
+      renderCustomLookPresets();
+    }
+  };
 
   // Multi-LLM Profile Manager
   const getEditingLlm = () => draftLlmProfiles.find((p) => p.id === editingLlmId) || draftLlmProfiles[0];

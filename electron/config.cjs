@@ -321,6 +321,15 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
   const activeLlm = llmProfiles.find((p) => p.id === activeLlmId) || llmProfiles[0];
 
   const lighting = normalizeLighting(merged.lighting);
+  const customLookPresets = Array.isArray(merged.customLookPresets)
+    ? merged.customLookPresets
+        .filter((p) => p && typeof p === 'object' && p.lighting && typeof p.lighting === 'object')
+        .map((p, idx) => ({
+          id: typeof p.id === 'string' && p.id ? p.id : `look-${idx + 1}`,
+          name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : `Preset ${idx + 1}`,
+          lighting: normalizeLighting(p.lighting)
+        }))
+    : [];
 
   return {
     pmxPath: validTop ? merged.pmxPath : activeOutfit.pmxPath || merged.pmxPath,
@@ -332,6 +341,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     reminderMinutes: typeof merged.reminderMinutes === 'number' ? merged.reminderMinutes : 60,
     longTermMemoryEnabled: merged.longTermMemoryEnabled !== false,
     lighting,
+    customLookPresets,
     audioCacheMaxDays: typeof merged.audioCacheMaxDays === 'number' ? merged.audioCacheMaxDays : 7,
     audioCacheMaxMB: typeof merged.audioCacheMaxMB === 'number' ? merged.audioCacheMaxMB : 200,
     gptSovitsDir: typeof merged.gptSovitsDir === 'string' ? merged.gptSovitsDir.trim() : '',

@@ -51,21 +51,23 @@
 .pet-size output {min-width:4ch; font-variant-numeric:tabular-nums; text-align:right; font-size:12px}
 
 .app-icon-picker {display:grid; gap:6px}
+.app-icon-thumb {width:26px; height:26px; border-radius:7px; object-fit:cover; border:1px solid var(--border); flex:none}
 .app-icon-current {flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; color:var(--muted)}
 .app-icon-grid {
-  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
-  max-height:176px; overflow-y:auto; padding:6px;
+  display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:5px;
+  max-height:152px; overflow-y:auto; padding:6px;
   background:color-mix(in srgb,var(--field) 55%,transparent);
   border:1px solid var(--border); border-radius:14px;
 }
+.app-icon-grid.hidden {display:none}
 .app-icon-tile {
-  display:flex; flex-direction:column; align-items:center; gap:3px; padding:4px;
-  border:2px solid transparent; border-radius:12px;
+  display:flex; flex-direction:column; align-items:center; gap:2px; padding:3px;
+  border:2px solid transparent; border-radius:10px;
   background:color-mix(in srgb,var(--field) 70%,transparent);
-  color:var(--muted); font-size:10.5px; line-height:1.1; cursor:pointer;
+  color:var(--muted); font-size:10px; line-height:1.1; cursor:pointer;
   transition:border-color .14s ease, transform .12s ease, background-color .14s ease, color .14s ease;
 }
 .app-icon-tile:hover {border-color:color-mix(in srgb,var(--accent) 55%,transparent); transform:translateY(-1px)}
 .app-icon-tile.active {border-color:var(--accent); background:color-mix(in srgb,var(--accent) 16%,var(--field)); color:var(--heading); font-weight:600}
-.app-icon-tile img {width:100%; aspect-ratio:1; object-fit:cover; border-radius:9px; display:block; pointer-events:none}
+.app-icon-tile img {width:100%; aspect-ratio:1; object-fit:cover; border-radius:7px; display:block; pointer-events:none}
 .app-icon-tile span {font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%}

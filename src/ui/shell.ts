@@ -121,11 +121,13 @@ export const shell = `
       </div>
 
       <div class="app-icon-picker">
-        <div class="row">
+        <div class="row" style="align-items:center;">
           <span class="label" data-text="アプリアイコン"></span>
+          <img id="app-icon-thumb" class="app-icon-thumb" alt="" />
           <span id="app-icon-current" class="status-text app-icon-current"></span>
+          <button id="btn-app-icon-toggle" class="btn" data-text="選択"></button>
         </div>
-        <div id="app-icon-grid" class="app-icon-grid" role="radiogroup"></div>
+        <div id="app-icon-grid" class="app-icon-grid hidden" role="radiogroup"></div>
       </div>
 
       <div class="divider"></div>
@@ -139,6 +141,13 @@ export const shell = `
         <button class="btn part-tab" data-part="hair" data-text="部位髪"></button>
         <button class="btn part-tab" data-part="cloth" data-text="部位服"></button>
         <button class="btn part-tab" data-part="accent" data-text="部位飾"></button>
+      </div>
+      <div class="row wrap" id="custom-look-row" style="margin-top:4px;">
+        <span class="label" data-text="マイ質感"></span>
+        <select id="custom-look-select" class="input" style="flex:1;min-width:100px;"></select>
+        <button id="btn-custom-look-apply" class="btn" data-text="適用"></button>
+        <button id="btn-custom-look-save" class="btn primary" data-text="現在を保存"></button>
+        <button id="btn-custom-look-del" class="btn" data-text="削除"></button>
       </div>
 
       <div id="light-global-box">
