@@ -959,11 +959,15 @@ export class PmxPetViewer extends PmxRig {
     this.vmdActive = false;
     this.vmdTimeLeft = 0;
 
-    for (const [name, bone] of this.boneMap.entries()) {
-      const rest = this.restEuler.get(name);
-      if (rest) bone.rotation.copy(rest);
-      const pos = this.restPos.get(name);
-      if (pos) bone.position.copy(pos);
+    // Only snap bones immediately to rest when doing a silent teardown (e.g. outfit switch / dispose);
+    // normal exit keeps the live final-frame pose until the SLERP crossfade renders cleanly with zero A-pose flash.
+    if (!this.vmdExitQuats) {
+      for (const [name, bone] of this.boneMap.entries()) {
+        const rest = this.restEuler.get(name);
+        if (rest) bone.rotation.copy(rest);
+        const pos = this.restPos.get(name);
+        if (pos) bone.position.copy(pos);
+      }
     }
     this.smoothOffsets.clear();
 
@@ -1304,7 +1308,9 @@ export class PmxPetViewer extends PmxRig {
     if (this.mesh) {
     // Official MMDAnimationHelper handles VMD with full PMX IK + Grant accurately
     if (this.mesh && this.vmdActive && this.vmdHelper) {
-      this.vmdHelper.update(dt);
+      // Clamp final tick so looping AnimationAction never wraps back to frame 0 on the ending frame
+      const step = Math.min(dt, Math.max(0, this.vmdTimeLeft));
+      if (step > 0) this.vmdHelper.update(step);
       this.vmdTimeLeft -= dt;
 
       if (this.vmdPropMesh) {
@@ -1374,14 +1380,15 @@ export class PmxPetViewer extends PmxRig {
       if (this.vmdTimeLeft <= 0) {
         this.stopVmd();
         this.nextAutoActionIn = 10 + Math.random() * 8;
+        // Fall straight through into idle + vmdExitQuats SLERP on this exact frame (zero 1-frame flash!)
+      } else {
+        if (this.lipSync.level > 0.01) {
+          this.updateLipSyncOnly(dt);
+        }
+        this.frameModel(dt);
+        this.draw();
+        return;
       }
-
-      if (this.lipSync.level > 0.01) {
-        this.updateLipSyncOnly(dt);
-      }
-      this.frameModel(dt);
-      this.draw();
-      return;
     }
 
       // 1. Autonomous gaze wandering vs active mouse gaze
