@@ -28,6 +28,14 @@ export interface LlmProfile {
   apiKey: string;
 }
 
+export interface TtsProfile {
+  id: string;
+  name: string;
+  dir: string;
+  url: string;
+  launchScript?: string;
+}
+
 export type MaterialPartId = 'face' | 'eye' | 'skin' | 'hair' | 'cloth' | 'accent';
 
 export type RenderStyleId = 'enhanced' | 'cel' | 'classic';
@@ -147,9 +155,12 @@ export interface PetConfig {
   audioCacheMaxMB: number;
   gptSovitsDir: string;
   ttsUrl: string;
+  activeTtsId?: string;
+  ttsProfiles?: TtsProfile[];
   activeLang: LanguageCode;
   langProfiles: Record<LanguageCode, LangProfile>;
   speedFactor: number;
+  ttsVolume?: number;
   activeLlmId: string;
   llmProfiles: LlmProfile[];
   llmUrl: string;
@@ -268,6 +279,7 @@ export interface PetAPI {
   pickPmxFile: () => Promise<string | null>;
   pickAudioFile: () => Promise<string | null>;
   pickGptSovitsDir: () => Promise<string | null>;
+  pickTtsScript: () => Promise<string | null>;
   pickVmdDir: () => Promise<string | null>;
   listVmdFiles: (dirPath?: string) => Promise<VmdFileEntry[]>;
   ttsStart: () => Promise<{ ok: boolean; error?: string }>;

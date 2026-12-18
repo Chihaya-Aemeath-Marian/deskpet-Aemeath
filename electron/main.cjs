@@ -721,16 +721,55 @@ function stopLocalLlm() {
 }
 
 function launchGptSovitsApi() {
-  const batPath = path.join(APP_ROOT, 'start-gpt-sovits-api.bat');
-  if (!fs.existsSync(batPath)) {
-    return { ok: false, error: tr('missingScript') };
-  }
-  const dir = loadConfig().gptSovitsDir;
+  const cfg = loadConfig();
+  const activeProfile = Array.isArray(cfg.ttsProfiles)
+    ? cfg.ttsProfiles.find((p) => p.id === cfg.activeTtsId) || cfg.ttsProfiles[0]
+    : null;
+  const dir = cfg.gptSovitsDir;
+  const customScript = activeProfile && typeof activeProfile.launchScript === 'string'
+    ? activeProfile.launchScript.trim()
+    : '';
   const env = { ...process.env };
   try {
     if (dir && fs.statSync(dir).isDirectory()) env.GPT_SOVITS_DIR = dir;
   } catch {
-    // Missing or inaccessible installation. Let the launcher use local-paths.bat.
+    // Missing or inaccessible installation.
+  }
+
+  if (customScript && fs.existsSync(customScript)) {
+    const cwd = dir && fs.existsSync(dir) ? dir : path.dirname(customScript);
+    const isExe = /\.exe$/i.test(customScript);
+    const child = isExe
+      ? spawn(customScript, [], { cwd, env, detached: true, stdio: 'ignore' })
+      : spawn('cmd.exe', ['/c', 'start', '""', customScript], { cwd, env, detached: true, stdio: 'ignore' });
+    child.unref();
+    return { ok: true };
+  }
+
+  if (dir) {
+    try {
+      if (fs.statSync(dir).isDirectory()) {
+        for (const scriptName of ['start-irodori-api.bat', 'start-tts.bat']) {
+          const directBat = path.join(dir, scriptName);
+          if (fs.existsSync(directBat)) {
+            const child = spawn('cmd.exe', ['/c', 'start', '""', directBat], {
+              cwd: dir,
+              env,
+              detached: true,
+              stdio: 'ignore'
+            });
+            child.unref();
+            return { ok: true };
+          }
+        }
+      }
+    } catch {
+      // Missing or inaccessible installation. Fall through to default launcher.
+    }
+  }
+  const batPath = path.join(APP_ROOT, 'start-gpt-sovits-api.bat');
+  if (!fs.existsSync(batPath)) {
+    return { ok: false, error: tr('missingScript') };
   }
   const child = spawn('cmd.exe', ['/c', 'start', '""', batPath], {
     cwd: APP_ROOT,
@@ -1227,6 +1266,15 @@ app.whenReady().then(() => {
     const result = await dialog.showOpenDialog(controlWindow, {
       title: tr('engineDir'),
       properties: ['openDirectory']
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+
+  ipcMain.handle('pick-tts-script', async () => {
+    const result = await dialog.showOpenDialog(controlWindow, {
+      title: tr('engineDir'),
+      filters: [{ name: 'Launch Script / Executable', extensions: ['bat', 'cmd', 'exe', 'ps1'] }],
+      properties: ['openFile']
     });
     return result.canceled ? null : result.filePaths[0] || null;
   });

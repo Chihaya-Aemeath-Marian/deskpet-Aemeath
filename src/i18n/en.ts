@@ -4,10 +4,10 @@ export default {
   "outputLanguage": "Chat and speech output language",
   "personaTitle": "Personality and tone",
   "personaLanguage": "Editing AI character prompt",
-  "engineTitle": "① Local speech engine (GPT-SoVITS)",
+  "engineTitle": "① Local speech engine",
   "checkingTts": "Checking…",
-  "engineHint": "Choose the folder containing api_v2.py, start the service, then test the connection.",
-  "engineDir": "GPT-SoVITS folder",
+  "engineHint": "Configure your local TTS folder or launch script, start the service, then test the connection.",
+  "engineDir": "Engine folder",
   "ttsAddress": "TTS URL",
   "startService": "Start service",
   "testConnection": "Test connection",
@@ -234,5 +234,8 @@ export default {
   "14日": "14 days",
   "30日": "30 days",
   "フレームレート": "Frame Rate",
-  "ゲーム時30FPS": "Game Mode: 30 FPS"
+  "ゲーム時30FPS": "Game Mode: 30 FPS",
+  "TTS設定": "TTS Profile",
+  "起動スクリプト": "Launch Script",
+  "音声音量": "Voice Volume"
 } satisfies typeof ja;

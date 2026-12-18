@@ -1355,12 +1355,16 @@ export class PmxPetViewer extends PmxRig {
       this.stopVmd(true, false);
       this.activeMotion = 'none';
 
-      // Restore clean model rest pose before handing off to official MMDAnimationHelper
+      // Restore clean model rest pose & neutral facial morphs before handing off to MMDAnimationHelper
+      // so idle expressions (e.g. squinting smile / mid-blink) never collide with VMD facial tracks
       for (const [name, bone] of this.boneMap.entries()) {
         const rq = this.restQuat.get(name);
         if (rq) bone.quaternion.copy(rq);
         const rp = this.restPos.get(name);
         if (rp) bone.position.copy(rp);
+      }
+      if (this.mesh.morphTargetInfluences) {
+        this.mesh.morphTargetInfluences.fill(0);
       }
 
       const helper = new MMDAnimationHelper({ afterglow: 0.0 });
@@ -1385,6 +1389,9 @@ export class PmxPetViewer extends PmxRig {
             if (rp) b.position.copy(rp);
           }
         }
+        if (pMesh.morphTargetInfluences) {
+          pMesh.morphTargetInfluences.fill(0);
+        }
         pMesh.position.copy(this.mesh.position);
         this.vmdPropOffset.set(0, 0, 0);
         this.modelGroup.add(pMesh);
@@ -1408,6 +1415,11 @@ export class PmxPetViewer extends PmxRig {
 
       this.vmdHelper = helper;
       this.vmdActive = true;
+      // Reset idle expression springs/weights so no pre-VMD expression leaks on start or exit
+      this.morphWeights.clear();
+      this.morphSprings.clear();
+      this.tempExpression = null;
+      this.tempExprRemaining = 0;
       const clipDur = Math.max(clip.duration || 4, 2.5);
       this.vmdTimeLeft = maxDurationSec > 0 ? Math.min(clipDur, maxDurationSec) : clipDur;
       this.onVmdStateChange?.(displayName || winPath.split(/[\\/]/).pop() || 'VMD');
@@ -1932,6 +1944,24 @@ export class PmxPetViewer extends PmxRig {
       const step = Math.min(dt, Math.max(0, this.vmdTimeLeft));
       if (step > 0) this.vmdHelper.update(step);
       this.vmdTimeLeft -= dt;
+
+      // Prevent stacked eye-closing morphs (e.g. まばたき + 笑い + 笑い目 > 1.0) from over-closing/distorting eyelids
+      if (this.mesh.morphTargetInfluences) {
+        const inf = this.mesh.morphTargetInfluences;
+        const eyeKeys = ['まばたき', '笑い', '笑い目', 'ウィンク', 'ウィンク右', 'ウィンク２'];
+        let sum = 0;
+        for (let ei = 0; ei < eyeKeys.length; ei++) {
+          const idx = this.morphDict[eyeKeys[ei]];
+          if (idx !== undefined && inf[idx] > 0) sum += inf[idx];
+        }
+        if (sum > 1.0) {
+          const inv = 1.0 / sum;
+          for (let ei = 0; ei < eyeKeys.length; ei++) {
+            const idx = this.morphDict[eyeKeys[ei]];
+            if (idx !== undefined && inf[idx] > 0) inf[idx] *= inv;
+          }
+        }
+      }
 
       if (this.vmdPropMesh) {
         this.vmdPropMesh.position.copy(this.mesh.position);

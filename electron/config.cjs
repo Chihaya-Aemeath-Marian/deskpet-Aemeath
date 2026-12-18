@@ -119,6 +119,23 @@ const DEFAULT_LLM_PROFILES = [
   }
 ];
 
+const DEFAULT_TTS_PROFILES = [
+  {
+    id: 'gpt-sovits',
+    name: 'GPT-SoVITS',
+    dir: '',
+    url: 'http://127.0.0.1:9880',
+    launchScript: ''
+  },
+  {
+    id: 'irodori-tts',
+    name: 'Irodori-TTS',
+    dir: '',
+    url: 'http://127.0.0.1:9881',
+    launchScript: ''
+  }
+];
+
 const RENDER_STYLES = ['enhanced', 'cel', 'classic'];
 
 const DEFAULT_LIGHTING = {
@@ -147,11 +164,14 @@ const DEFAULT_CONFIG = {
   audioCacheMaxMB: 200,
   gptSovitsDir: '',
   ttsUrl: 'http://127.0.0.1:9880',
+  activeTtsId: 'gpt-sovits',
+  ttsProfiles: DEFAULT_TTS_PROFILES,
   uiLang: 'ja',
   appIcon: DEFAULT_APP_ICON,
   activeLang: 'ja',
   langProfiles: DEFAULT_LANG_PROFILES,
   speedFactor: 1.0,
+  ttsVolume: 1.0,
   activeLlmId: 'gemini',
   llmProfiles: DEFAULT_LLM_PROFILES,
   llmUrl: DEFAULT_LLM_PROFILES[0].url,
@@ -321,6 +341,34 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
   }
   const activeLlm = llmProfiles.find((p) => p.id === activeLlmId) || llmProfiles[0];
 
+  const legacyDir = typeof merged.gptSovitsDir === 'string' ? merged.gptSovitsDir.trim() : '';
+  const legacyUrl = typeof merged.ttsUrl === 'string' && merged.ttsUrl.trim() ? merged.ttsUrl.trim() : 'http://127.0.0.1:9880';
+  let ttsProfiles = Array.isArray(raw && raw.ttsProfiles) && raw.ttsProfiles.length > 0
+    ? raw.ttsProfiles.map((p, idx) => ({
+        id: (p && typeof p.id === 'string' && p.id) ? p.id : `tts-${idx + 1}`,
+        name: (p && typeof p.name === 'string' && p.name.trim()) ? p.name.trim() : `TTS ${idx + 1}`,
+        dir: (p && typeof p.dir === 'string') ? p.dir.trim() : '',
+        url: (p && typeof p.url === 'string' && p.url.trim()) ? p.url.trim() : 'http://127.0.0.1:9880',
+        launchScript: (p && typeof p.launchScript === 'string') ? p.launchScript.trim() : ''
+      }))
+    : DEFAULT_TTS_PROFILES.map((p) => ({ ...p }));
+
+  let activeTtsId = merged.activeTtsId;
+  if (raw && !Array.isArray(raw.ttsProfiles) && (raw.gptSovitsDir || raw.ttsUrl)) {
+    const isIrodori = legacyUrl.includes(':9881') || /irodori/i.test(legacyDir);
+    const targetId = isIrodori ? 'irodori-tts' : 'gpt-sovits';
+    activeTtsId = targetId;
+    const idx = ttsProfiles.findIndex((p) => p.id === targetId);
+    if (idx >= 0) {
+      ttsProfiles[idx] = {
+        ...ttsProfiles[idx],
+        dir: legacyDir || ttsProfiles[idx].dir,
+        url: legacyUrl || ttsProfiles[idx].url
+      };
+    }
+  }
+  const activeTts = ttsProfiles.find((p) => p.id === activeTtsId) || ttsProfiles[0];
+
   const lighting = normalizeLighting(merged.lighting);
   const customLookPresets = Array.isArray(merged.customLookPresets)
     ? merged.customLookPresets
@@ -345,8 +393,10 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     customLookPresets,
     audioCacheMaxDays: typeof merged.audioCacheMaxDays === 'number' ? merged.audioCacheMaxDays : 7,
     audioCacheMaxMB: typeof merged.audioCacheMaxMB === 'number' ? merged.audioCacheMaxMB : 200,
-    gptSovitsDir: typeof merged.gptSovitsDir === 'string' ? merged.gptSovitsDir.trim() : '',
-    ttsUrl: merged.ttsUrl,
+    gptSovitsDir: activeTts.dir,
+    ttsUrl: activeTts.url,
+    activeTtsId: activeTts.id,
+    ttsProfiles,
     gameMode: merged.gameMode === true,
     petHidden: merged.petHidden === true,
     theme: merged.theme === 'cosmos' ? 'cosmos' : 'snow',
@@ -356,6 +406,7 @@ function normalizeConfig(raw, modelRoot = path.join(APP_ROOT, 'models')) {
     activeLang,
     langProfiles,
     speedFactor: merged.speedFactor,
+    ttsVolume: typeof merged.ttsVolume === 'number' ? Math.max(0, Math.min(1, merged.ttsVolume)) : 1.0,
     activeLlmId: activeLlm.id,
     llmProfiles,
     llmUrl: activeLlm.url || merged.llmUrl,
@@ -410,13 +461,26 @@ function createStore(file = CONFIG_PATH) {
     const selection = nextId !== current.activeOutfitId ||
       (patch.outfits && patch.outfits.find(o => o.id === nextId)?.pmxPath !==
         current.outfits.find(o => o.id === nextId)?.pmxPath);
+    const nextTtsProfiles = Array.isArray(patch.ttsProfiles) && patch.ttsProfiles.length > 0
+      ? patch.ttsProfiles
+      : ( ('gptSovitsDir' in patch || 'ttsUrl' in patch)
+          ? current.ttsProfiles.map((p) => p.id === (patch.activeTtsId || current.activeTtsId)
+              ? {
+                  ...p,
+                  ...('gptSovitsDir' in patch ? { dir: String(patch.gptSovitsDir || '').trim() } : {}),
+                  ...('ttsUrl' in patch && patch.ttsUrl ? { url: String(patch.ttsUrl).trim() } : {})
+                }
+              : p)
+          : current.ttsProfiles );
     const result = normalize({
       ...current, ...(selection ? {pmxPath:''} : {}), ...patch, langProfiles: profiles,
+      ttsProfiles: nextTtsProfiles,
       lighting: { ...current.lighting, ...patch.lighting }
     });
     const data = { ...raw, ...result };
     if (!patch.langProfiles && !patch.zhScript && raw.langProfiles) data.langProfiles = raw.langProfiles;
     if (!patch.llmProfiles && raw.llmProfiles) data.llmProfiles = raw.llmProfiles;
+    if (!patch.ttsProfiles && !('gptSovitsDir' in patch) && !('ttsUrl' in patch) && !('activeTtsId' in patch) && raw.ttsProfiles) data.ttsProfiles = raw.ttsProfiles;
     if (!('outfits' in patch)) data.outfits = raw.outfits ?? result.outfits;
     if (!selection && !('pmxPath' in patch)) {
       for (const key of ['pmxPath','activeOutfitId']) {

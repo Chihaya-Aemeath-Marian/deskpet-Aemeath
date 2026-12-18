@@ -4,10 +4,10 @@ export default {
   "outputLanguage": "对话与语音输出语言",
   "personaTitle": "性格与口吻",
   "personaLanguage": "正在编辑 AI 角色提示词",
-  "engineTitle": "① 本地语音引擎（GPT-SoVITS）",
+  "engineTitle": "① 本地语音引擎",
   "checkingTts": "检测中…",
-  "engineHint": "选择包含 api_v2.py 的目录，启动服务后测试连接。",
-  "engineDir": "GPT-SoVITS 目录",
+  "engineHint": "设置本地 TTS 目录或启动脚本，启动服务后测试连接。",
+  "engineDir": "引擎目录",
   "ttsAddress": "TTS 地址",
   "startService": "启动服务",
   "testConnection": "测试连接",
@@ -234,5 +234,8 @@ export default {
   "14日": "14 天",
   "30日": "30 天",
   "フレームレート": "默认帧率",
-  "ゲーム時30FPS": "游戏模式 30FPS"
+  "ゲーム時30FPS": "游戏模式 30FPS",
+  "TTS設定": "TTS 配置",
+  "起動スクリプト": "启动脚本",
+  "音声音量": "语音音量"
 } satisfies typeof ja;

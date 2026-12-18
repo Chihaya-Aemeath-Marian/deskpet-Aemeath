@@ -256,10 +256,39 @@ async function bootstrap() {
   const cfgLlmModel = document.getElementById('cfg-llm-model') as HTMLInputElement;
   const cfgLlmKey = document.getElementById('cfg-llm-key') as HTMLInputElement;
   const cfgVmdDir = document.getElementById('cfg-vmd-dir') as HTMLInputElement;
+  const cfgTtsSelect = document.getElementById('cfg-tts-select') as HTMLSelectElement;
+  const btnTtsAdd = document.getElementById('btn-tts-add') as HTMLButtonElement;
+  const btnTtsDel = document.getElementById('btn-tts-del') as HTMLButtonElement;
+  const cfgTtsName = document.getElementById('cfg-tts-name') as HTMLInputElement;
+  const cfgTtsScript = document.getElementById('cfg-tts-script') as HTMLInputElement;
   const cfgDir = document.querySelector<HTMLInputElement>('#cfg-gpt-sovits-dir')!;
   const cfgSpeed = document.querySelector<HTMLInputElement>('#cfg-speed')!;
   bindSpeed(cfgSpeed, document.querySelector<HTMLOutputElement>('#cfg-speed-val')!, config,
     speedFactor => save({speedFactor}, false));
+  const cfgTtsVolume = document.querySelector<HTMLInputElement>('#cfg-tts-volume')!;
+  const cfgTtsVolumeVal = document.querySelector<HTMLOutputElement>('#cfg-tts-volume-val')!;
+  const talkTtsVolume = document.querySelector<HTMLInputElement>('#talk-tts-volume')!;
+  const talkTtsVolumeVal = document.querySelector<HTMLOutputElement>('#talk-tts-volume-val')!;
+  const initTtsVol = typeof config.ttsVolume === 'number' ? Math.max(0, Math.min(1, config.ttsVolume)) : 1;
+  const syncTtsVolumeUi = (val: number) => {
+    const pct = `${Math.round(val * 100)}%`;
+    cfgTtsVolume.value = String(val);
+    cfgTtsVolumeVal.value = pct;
+    talkTtsVolume.value = String(val);
+    talkTtsVolumeVal.value = pct;
+  };
+  ttsPlayer.setVolume(initTtsVol);
+  syncTtsVolumeUi(initTtsVol);
+  let ttsVolTimer: ReturnType<typeof setTimeout>;
+  const onTtsVolumeInput = (raw: string) => {
+    const val = Math.max(0, Math.min(1, Number(raw)));
+    syncTtsVolumeUi(val);
+    ttsPlayer.setVolume(val);
+    clearTimeout(ttsVolTimer);
+    ttsVolTimer = setTimeout(() => { void save({ ttsVolume: val }, false); }, 300);
+  };
+  cfgTtsVolume.oninput = () => onTtsVolumeInput(cfgTtsVolume.value);
+  talkTtsVolume.oninput = () => onTtsVolumeInput(talkTtsVolume.value);
   const cfgUrl = document.getElementById('cfg-url') as HTMLInputElement;
   const cfgReminder = document.getElementById('cfg-reminder') as HTMLSelectElement;
   const cfgCacheDays = document.getElementById('cfg-cache-days') as HTMLSelectElement;
@@ -273,6 +302,39 @@ async function bootstrap() {
   let editingLang: LanguageCode = config.activeLang || 'ja';
 
   const draftProfiles = structuredClone(config.langProfiles);
+  let draftTtsProfiles = structuredClone(
+    config.ttsProfiles && config.ttsProfiles.length > 0
+      ? config.ttsProfiles
+      : [
+          { id: 'gpt-sovits', name: 'GPT-SoVITS', dir: config.gptSovitsDir || '', url: config.ttsUrl || 'http://127.0.0.1:9880' },
+          { id: 'irodori-tts', name: 'Irodori-TTS', dir: '', url: 'http://127.0.0.1:9881' }
+        ]
+  );
+  let editingTtsId = config.activeTtsId || draftTtsProfiles[0].id;
+  const getEditingTts = () => draftTtsProfiles.find((p) => p.id === editingTtsId) || draftTtsProfiles[0];
+  const flushEditingTts = () => {
+    const cur = getEditingTts();
+    if (cur) {
+      cur.name = cfgTtsName.value.trim() || cur.name || 'TTS';
+      cur.dir = cfgDir.value.trim();
+      cur.launchScript = cfgTtsScript.value.trim();
+      cur.url = cfgUrl.value.trim() || 'http://127.0.0.1:9880';
+    }
+  };
+  const renderTtsSelect = () => {
+    cfgTtsSelect.innerHTML = '';
+    for (const p of draftTtsProfiles) {
+      cfgTtsSelect.add(new Option(p.name, p.id));
+    }
+    const cur = getEditingTts();
+    editingTtsId = cur.id;
+    cfgTtsSelect.value = cur.id;
+    cfgTtsName.value = cur.name;
+    cfgDir.value = cur.dir || '';
+    cfgTtsScript.value = cur.launchScript || '';
+    cfgUrl.value = cur.url || 'http://127.0.0.1:9880';
+    btnTtsDel.disabled = draftTtsProfiles.length <= 1;
+  };
   let draftOutfits = config.outfits.map((o) => ({ ...o }));
   let editingOutfitId = config.activeOutfitId || draftOutfits[0]?.id || 'uniform';
   let draftLlmProfiles = config.llmProfiles.map((p) => ({ ...p }));
@@ -1399,8 +1461,7 @@ async function bootstrap() {
 
   const syncConfigInputs = () => {
     cfgVmdDir.value = config.vmdDir || '';
-    cfgDir.value = config.gptSovitsDir;
-    cfgUrl.value = config.ttsUrl || 'http://127.0.0.1:9880';
+    renderTtsSelect();
     cfgReminder.value = String(config.reminderMinutes ?? 60);
     cfgCacheDays.value = String(config.audioCacheMaxDays ?? 7);
     cfgCacheMb.value = String(config.audioCacheMaxMB ?? 200);
@@ -1604,13 +1665,70 @@ async function bootstrap() {
     else toast(t('TTS起動中'));
   };
   const saveDir = async () => {
-    const gptSovitsDir = cfgDir.value.trim();
-    return gptSovitsDir === config.gptSovitsDir || save({gptSovitsDir}, false);
+    flushEditingTts();
+    const cur = getEditingTts();
+    return save({
+      activeTtsId: cur.id,
+      ttsProfiles: structuredClone(draftTtsProfiles),
+      gptSovitsDir: cur.dir,
+      ttsUrl: validUrl(cur.url) ? cur.url : config.ttsUrl
+    }, false);
   };
+  cfgTtsSelect.addEventListener('change', async () => {
+    flushEditingTts();
+    editingTtsId = cfgTtsSelect.value;
+    renderTtsSelect();
+    const cur = getEditingTts();
+    if (validUrl(cur.url)) {
+      await save({
+        activeTtsId: cur.id,
+        ttsProfiles: structuredClone(draftTtsProfiles),
+        gptSovitsDir: cur.dir,
+        ttsUrl: cur.url
+      }, false);
+      await refreshServiceHealth();
+    }
+  });
+  btnTtsAdd.addEventListener('click', () => {
+    flushEditingTts();
+    const id = `tts-${Date.now().toString(36)}`;
+    draftTtsProfiles.push({
+      id,
+      name: `TTS #${draftTtsProfiles.length + 1}`,
+      dir: '',
+      launchScript: '',
+      url: 'http://127.0.0.1:9881'
+    });
+    editingTtsId = id;
+    renderTtsSelect();
+    cfgTtsName.focus();
+    cfgTtsName.select();
+  });
+  btnTtsDel.addEventListener('click', async () => {
+    if (draftTtsProfiles.length <= 1) return;
+    draftTtsProfiles = draftTtsProfiles.filter((p) => p.id !== editingTtsId);
+    editingTtsId = draftTtsProfiles[0].id;
+    renderTtsSelect();
+    const cur = getEditingTts();
+    await save({
+      activeTtsId: cur.id,
+      ttsProfiles: structuredClone(draftTtsProfiles),
+      gptSovitsDir: cur.dir,
+      ttsUrl: validUrl(cur.url) ? cur.url : 'http://127.0.0.1:9880'
+    }, false);
+    await refreshServiceHealth();
+  });
   document.getElementById('btn-pick-gpt-sovits')!.onclick = async () => {
     const picked = await api.pickGptSovitsDir();
     if (picked) {
       cfgDir.value = picked;
+      await saveDir();
+    }
+  };
+  document.getElementById('btn-pick-tts-script')!.onclick = async () => {
+    const picked = await api.pickTtsScript();
+    if (picked) {
+      cfgTtsScript.value = picked;
       await saveDir();
     }
   };
@@ -2151,9 +2269,18 @@ async function bootstrap() {
       renderLlmSelect();
       await refreshServiceHealth();
     } else if (currentPage() === 2) {
-      const ttsUrl = cfgUrl.value.trim();
+      flushEditingTts();
+      const cur = getEditingTts();
+      const ttsUrl = cur.url.trim();
       if (!validUrl(ttsUrl)) return toast(t('無効なURL'));
-      if (await save({ttsUrl,gptSovitsDir:cfgDir.value.trim(),langProfiles:profilesForSave('voice')})) {
+      if (await save({
+        activeTtsId: cur.id,
+        ttsProfiles: structuredClone(draftTtsProfiles),
+        ttsUrl,
+        gptSovitsDir: cur.dir,
+        langProfiles: profilesForSave('voice')
+      })) {
+        renderTtsSelect();
         renderQuickVoiceSelect();
         renderLangTabs();
         await refreshServiceHealth();

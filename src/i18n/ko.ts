@@ -4,10 +4,10 @@ export default {
   "outputLanguage": "대화 및 음성 출력 언어",
   "personaTitle": "성격과 말투",
   "personaLanguage": "AI 캐릭터 프롬프트 편집 중",
-  "engineTitle": "① 로컬 음성 엔진 (GPT-SoVITS)",
+  "engineTitle": "① 로컬 음성 엔진",
   "checkingTts": "확인 중…",
-  "engineHint": "api_v2.py가 있는 폴더를 선택하고 서비스를 시작한 뒤 연결을 확인하세요.",
-  "engineDir": "GPT-SoVITS 폴더",
+  "engineHint": "로컬 TTS 폴더나 실행 스크립트를 설정하고 서비스 시작 후 연결을 확인하세요.",
+  "engineDir": "엔진 폴더",
   "ttsAddress": "TTS 주소",
   "startService": "서비스 시작",
   "testConnection": "연결 테스트",
@@ -234,5 +234,8 @@ export default {
   "14日": "14일",
   "30日": "30일",
   "フレームレート": "프레임 레이트",
-  "ゲーム時30FPS": "게임 모드 30FPS"
+  "ゲーム時30FPS": "게임 모드 30FPS",
+  "TTS設定": "TTS 설정",
+  "起動スクリプト": "실행 스크립트",
+  "音声音量": "음성 볼륨"
 } satisfies typeof ja;

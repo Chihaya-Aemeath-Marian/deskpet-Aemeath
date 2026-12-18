@@ -4,6 +4,8 @@ import type { TtsSpeakPayload } from '../types';
 export class TtsPlayer {
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private gainNode: GainNode | null = null;
+  private volume = 1.0;
   private currentSource: AudioBufferSourceNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
   private rafId = 0;
@@ -23,13 +25,24 @@ export class TtsPlayer {
     this.onActiveChange?.(next);
   }
 
+  public setVolume(v: number): void {
+    this.volume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+    if (this.gainNode) {
+      this.gainNode.gain.value = this.volume;
+    }
+  }
+
   private ensureContext(): AudioContext {
     if (!this.audioCtx) {
       this.audioCtx = new AudioContext();
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.45;
-      this.analyser.connect(this.audioCtx.destination);
+      this.gainNode = this.audioCtx.createGain();
+      this.gainNode.gain.value = this.volume;
+      // Place gain after analyser so lip-sync stays responsive even at low volume
+      this.analyser.connect(this.gainNode);
+      this.gainNode.connect(this.audioCtx.destination);
       this.freqData = new Uint8Array(this.analyser.frequencyBinCount);
     }
     if (this.audioCtx.state === 'suspended') {

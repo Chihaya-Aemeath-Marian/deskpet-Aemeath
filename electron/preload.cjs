@@ -20,6 +20,7 @@ const api = {
   pickPmxFile: () => ipcRenderer.invoke('pick-pmx-file'),
   pickAudioFile: () => ipcRenderer.invoke('pick-audio-file'),
   pickGptSovitsDir: () => ipcRenderer.invoke('pick-gpt-sovits-dir'),
+  pickTtsScript: () => ipcRenderer.invoke('pick-tts-script'),
   pickVmdDir: () => ipcRenderer.invoke('pick-vmd-dir'),
   listVmdFiles: (dirPath) => ipcRenderer.invoke('list-vmd-files', dirPath),
   ttsStart: () => ipcRenderer.invoke('tts-start'),

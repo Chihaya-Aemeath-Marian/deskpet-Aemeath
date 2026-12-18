@@ -2,10 +2,10 @@ export default {
   "outputLanguage": "会話と音声出力の言語",
   "personaTitle": "性格・口調",
   "personaLanguage": "AIキャラクターのプロンプトを編集中",
-  "engineTitle": "① ローカル音声エンジン（GPT-SoVITS）",
+  "engineTitle": "① ローカル音声エンジン",
   "checkingTts": "確認中…",
-  "engineHint": "api_v2.py のあるフォルダを選び、起動後に接続を確認します。",
-  "engineDir": "GPT-SoVITS フォルダ",
+  "engineHint": "ローカル TTS のフォルダや起動スクリプトを設定し、起動後に接続を確認します。",
+  "engineDir": "エンジンフォルダ",
   "ttsAddress": "TTS アドレス",
   "startService": "サービスを起動",
   "testConnection": "接続テスト",
@@ -232,5 +232,8 @@ export default {
   "14日": "14日",
   "30日": "30日",
   "フレームレート": "フレームレート",
-  "ゲーム時30FPS": "ゲーム時 30FPS"
+  "ゲーム時30FPS": "ゲーム時 30FPS",
+  "TTS設定": "TTS設定",
+  "起動スクリプト": "起動スクリプト",
+  "音声音量": "音声音量"
 };

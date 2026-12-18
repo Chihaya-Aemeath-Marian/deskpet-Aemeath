@@ -40,6 +40,11 @@ export const shell = `
         <input id="talk-input" class="input" type="text" />
         <button id="btn-speak" class="btn primary" data-text="送信"></button>
       </div>
+      <div class="row" style="gap:8px;align-items:center;">
+        <span class="status-text" data-text="音声音量" style="white-space:nowrap;"></span>
+        <input id="talk-tts-volume" type="range" min="0" max="1" step="0.05" value="1" style="flex:1;" />
+        <output id="talk-tts-volume-val" for="talk-tts-volume" class="status-text" style="min-width:34px;text-align:right;">100%</output>
+      </div>
     </div>
 
     <div id="panel-expr" class="ui-card hidden">
@@ -313,9 +318,24 @@ export const shell = `
         </div>
         <p data-text="engineHint"></p>
         <div class="row">
+          <span class="label" data-text="TTS設定"></span>
+          <select id="cfg-tts-select" class="input"></select>
+          <button id="btn-tts-add" class="btn" data-text="新規"></button>
+          <button id="btn-tts-del" class="btn" data-text="削除"></button>
+        </div>
+        <div class="row">
+          <span class="label" data-text="設定名"></span>
+          <input id="cfg-tts-name" class="input" type="text" />
+        </div>
+        <div class="row">
           <span class="label" data-text="engineDir"></span>
           <input id="cfg-gpt-sovits-dir" class="input" type="text" />
           <button id="btn-pick-gpt-sovits" class="btn" data-text="選択"></button>
+        </div>
+        <div class="row">
+          <span class="label" data-text="起動スクリプト"></span>
+          <input id="cfg-tts-script" class="input" type="text" placeholder=".bat / .exe (任意)" />
+          <button id="btn-pick-tts-script" class="btn" data-text="選択"></button>
         </div>
         <div class="row">
           <span class="label" data-text="ttsAddress"></span>
@@ -353,6 +373,11 @@ export const shell = `
           <span class="label" data-text="speechSpeed"></span>
           <input id="cfg-speed" type="range" min="0.6" max="1.6" step="0.05" value="1" />
           <output id="cfg-speed-val" for="cfg-speed">1.00x</output>
+        </div>
+        <div class="row">
+          <span class="label" data-text="音声音量"></span>
+          <input id="cfg-tts-volume" type="range" min="0" max="1" step="0.05" value="1" />
+          <output id="cfg-tts-volume-val" for="cfg-tts-volume">100%</output>
         </div>
         <button id="btn-preview-voice" class="btn primary" data-text="previewVoice"></button>
       </div>
