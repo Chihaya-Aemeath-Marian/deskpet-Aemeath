@@ -61,7 +61,7 @@ export default {
   "音声と動作": "Voice & motion",
   "通知とキャッシュ": "Reminders & cache",
   "テーマ": "Theme",
-  "フライトスノー": "Flying Snowfluff",
+  "フライトスノー": "Fleet Snowfluff",
   "藍色の宇宙": "Indigo Cosmos",
   "表示言語": "Interface",
   "中国語表記": "Chinese script",

@@ -1,31 +1,75 @@
-# Motions Folder (`motions/`)
+# VMD モーション配置ガイド（`motions/`）
 
-Drop `.vmd` motion files into this folder (or subfolders up to 2 levels deep), then open the **Expressions** panel and click **Refresh** to play them.
+このフォルダは、お手持ちの MMD モーション（`.vmd`）を配置してデスクトップマスコットに再生させるためのディレクトリです。  
+※ `設定` → `外観` から別の VMD フォルダを指定することもできます。
 
 ---
 
-## Folder Structure (Optional Props & Backing Audio)
+## 1. 基本的な使い方
 
-If you have multiple motion sets with their own props or backing tracks, place **each set in its own subfolder**:
+1. `.vmd` ファイルを `motions/`（またはサブフォルダ）に配置します。
+2. 操作パネルの **`表情`** タブを開き、**`更新`** ボタンをクリックします。
+3. ドロップダウンからモーションを選んで再生、またはランダム再生できます。
+4. 伴奏音声付きのモーションは、同じパネル内の **`VMD 音量`** スライダー（0%〜100%）で音量を調整できます。
+
+---
+
+## 2. 推奨フォルダ構成（1 モーション＝1 サブフォルダ）
+
+伴奏音声や道具（マイク等）は **同じフォルダ単位で自動ペアリング** されます。  
+別のモーションと音声・道具が混ざらないよう、**1 つのモーション（セット）ごとに専用サブフォルダを作って配置する** ことを強く推奨します。
+
+* 自動スキャン対象：`motions/` 直下から **最大 2 階層下のサブフォルダ** まで。
 
 ```text
 motions/
-├─ HOW_TO_USE.md
-├─ simple_dance.vmd               # Standalone character motion
-└─ MySongSet/                     # Motion set with prop + BGM (auto-paired)
-   ├─ character_motion.vmd        # Character motion (+ facial morphs)
-   ├─ mic_motion.vmd              # Optional prop VMD (name contains mic / prop / weapon / マイク / 话筒 / 麦克风 / 道具)
-   ├─ bgm.mp3                     # Optional backing audio (.mp3 / .wav / .ogg / .m4a / .flac)
-   └─ prop/
-      └─ mic.pmx                  # Optional prop model (.pmx / .pmd, same folder or 1 subfolder)
+├── HOW_TO_USE.md
+├── simple_dance.vmd               # 音声・道具なしの単体モーション（直下配置でも OK）
+├── モーションA/                    # 伴奏音声付きモーション
+│   ├── dance.vmd                  # 主モーション（キャラクター用）
+│   └── bgm.mp3                    # 「モーションA」専用の伴奏音声
+└── モーションB/                    # 道具＋伴奏音声付きモーション
+    ├── sing.vmd                   # 主モーション（キャラクター用）
+    ├── mic_motion.vmd             # 道具用モーション（後述のキーワードを含む名前）
+    ├── song.mp3                   # 「モーションB」専用の伴奏音声
+    └── prop/                      # 道具モデル（同階層 または 直下サブフォルダ内）
+        └── mic.pmx                # 道具モデル本体（.pmx / .pmd）
 ```
+
+> [!WARNING]
+> **同じフォルダ内に複数のキャラクター `.vmd` と伴奏音声・道具を混在させた場合**  
+> 伴奏音声は「同名の音声ファイル」が優先されますが、一致しない場合はフォルダ内の先頭音声が共有されます。道具（`.pmx` + 道具 `.vmd`）もそのフォルダ内の全キャラクター `.vmd` に共有されるため、セットごとにサブフォルダを分けてください。
 
 ---
 
-## 日本語 / 中文 / 한국어
+## 3. 自動ペアリング・自動除外のルール
 
-- **日本語**: `.vmd` をこのフォルダ（またはサブフォルダ）に入れて、表情パネルの「更新」を押すと選択／ランダム再生できます。同じサブフォルダに道具用 `.pmx`・`.vmd` や伴奏音声（`.mp3 / .wav` 等）を入れると自動で同期再生されます（ゲームモード中は音声付き VMD を自動再生しません）。
-- **中文**: 將 `.vmd` 放入此資料夾（建議不同套組各自建一個子資料夾），在「表情」面板點「更新」即可選擇或隨機播放。同資料夾內的道具 `.pmx`／`.vmd` 與伴奏音檔（`.mp3 / .wav` 等）會自動配對同步播放（Game Mode 下不會自動播放帶聲音的動作）。
-- **한국어**: `.vmd` 파일을 이 폴더(또는 하위 폴더)에 넣고 표정 패널에서「새로고침」을 누르면 선택/무작위 재생됩니다. 같은 하위 폴더에 소품 `.pmx`/`.vmd` 및 음원(`.mp3`/`.wav` 등)을 넣으면 자동으로 동기화됩니다.
+| 種別 | 対応形式・認識条件 |
+| :--- | :--- |
+| **キャラクター主モーション** | `.vmd`（下記の道具キーワード・カメラ除外条件に該当しないもの） |
+| **伴奏音声** | `.mp3` / `.wav` / `.ogg` / `.m4a` / `.flac`（同フォルダ内。主 `.vmd` と同名ファイルを優先し、なければフォルダ内の最初の音声を紐付け） |
+| **道具モーション** | 同フォルダ内の `.vmd` で、ファイル名に以下を含むもの：<br>`mic` / `mike` / `prop` / `weapon` / `item` / `マイク` / `話筒` / `话筒` / `麦克风` / `麥克風` / `道具` / `武器` / `小物` |
+| **道具モデル** | 道具モーションと同フォルダ、またはその直下 1 階層のサブフォルダにある `.pmx` / `.pmd` |
+| **自動除外されるファイル** | ・ファイル名に `camera` / `_cam` を含むもの、または `cam.vmd`（カメラ用 VMD）<br>・ファイルサイズが `512 バイト` 未満の空・破損ファイル |
 
-> Note: User motion files in `motions/` are excluded by `.gitignore` and are never distributed with this repository.
+---
+
+## 4. 再生時の仕様・ヒント
+
+* **高リフレッシュレート対応**：30 FPS で作成された一般的な MMD `.vmd` も、アプリ設定が `60 / 120 FPS` の場合は自動で滑らかに補間（SLERP）して再生されます。
+* **表情リセット＆自然な終了復帰**：VMD 再生開始時に待機中の表情をクリアし、閉眼モーフの重複崩れを防止します。再生終了時は約 0.78 秒かけて自然な立ちポーズへ戻ります。
+* **ゲームモード中の配慮**：ゲームモード（クリック透過中）は、音声付き VMD の自動再生を行いません。
+* **体型差・貫通（クリッピング）についての注意**：配布されている一般的な `.vmd` は制作元のモデル体型を基準に作られているため、本アプリで使用する `.pmx` モデル（制服／戦闘服／幼少期など）の体型・骨格比率・衣装ボリュームと完全には一致せず、手足や衣装の一部が貫通（めり込み）することがあります。あらかじめご了承ください。
+
+---
+
+## 5. Quick Summary（中文 / English / 한국어）
+
+* **中文**：建議 **1 個動作（含伴奏與道具）建立 1 個獨立子資料夾**（最多掃描 2 層），放入後於「表情」面板點擊「更新」即可選播或隨機播放。同資料夾的音檔（`.mp3 / .wav / .ogg / .m4a / .flac`）與道具（含 `mic / prop / マイク / 道具` 等關鍵字的 `.vmd` 及對應 `.pmx/.pmd`）會自動同步配對；`camera / _cam / cam.vmd` 會自動略過。另請注意，不同 `.vmd` 原作的基準體型可能與當前 `.pmx` 模型不完全一致，部分動作可能出現輕微穿模現象。
+* **English**: Place **each motion set in its own subfolder** under `motions/` (scanned up to 2 levels deep), then click **Refresh** in the **Expressions** panel. Backing audio (`.mp3 / .wav / .ogg / .m4a / .flac`) and companion props (a prop `.vmd` matching `mic / mike / prop / weapon / item / マイク / 道具` + a `.pmx/.pmd` in the same folder or 1 subfolder down) are paired automatically. Camera VMDs (`camera`, `cam.vmd`, `_cam`) are skipped automatically. Note that `.vmd` files authored for different body proportions may occasionally cause minor clipping with your `.pmx` model.
+* **한국어**: **모션 세트마다 별도의 하위 폴더를 만들어** `motions/` 아래에 배치(최대 2단계 자동 스캔)한 뒤, **표정** 패널에서 **새로고침**을 눌러 재생하세요. 같은 폴더의 반주 음원(`.mp3 / .wav / .ogg / .m4a / .flac`)과 소품(`mic / prop / マイク / 道具` 등이 포함된 `.vmd` 및 `.pmx/.pmd`)은 자동으로 동기화되며, 카메라용 VMD(`camera`, `cam.vmd`, `_cam`)는 자동 제외됩니다. 참고로 원본 `.vmd`의 기준 체형과 현재 `.pmx` 모델의 체형·의상 비율이 다를 경우 일부 관통(클리핑)이 발생할 수 있습니다.
+
+---
+
+> [!NOTE]
+> `motions/` 内に配置したユーザー自身の `.vmd`・音声・道具ファイルは `.gitignore` により除外されており、本リポジトリには含まれません。外部モーションや音源を利用する際は、必ず配布元の利用規約を遵守してください。
